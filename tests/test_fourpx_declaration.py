@@ -850,3 +850,52 @@ def test_wallet_case_is_caseease_only_and_men_wallet_is_eranoir_only(app, shop_i
     assert declaration_category("iPhone Wallet Case with 2-Card Holder & 360° Ring Stand", shop_ids["a"])["en"] == "Phone case"
     assert declaration_category("Men's Slim RFID Bifold Wallet with Pop-Up Card Holder", shop_ids["b"])["en"] == "Card pack"
     assert declaration_category("Men's Slim RFID Bifold Wallet with Pop-Up Card Holder", shop_ids["a"])["en"] == "Phone case"
+
+
+class CarrierNumberErrorClient(FakeCreateClient):
+    """4PX accepted the order but failed to obtain the carrier number."""
+
+    def create_order(self, payload):
+        FakeCreateClient.created.append(payload)
+        return {
+            "4px_tracking_no": "OLS-BROKEN-0001",
+            "get_no_mode": "C",
+            "get_no_exmsg": "标准接口获取服务商单号响应错误！收件人邮编不在服务商服务范围内",
+        }
+
+
+def test_carrier_number_failure_is_not_saved_as_a_parcel(app, shop_ids):
+    with app.app_context():
+        FakeCreateClient.created = []
+        _set_creds(shop_ids["a"])
+        order = _order(shop_ids["a"], "7950", country="CA", postal="L0G 1M0")
+        result = _create(shop_ids["a"], [order.id], client_factory=CarrierNumberErrorClient)
+        row = result["results"][0]
+        assert row["status"] == "failed"
+        assert "换号失败" in row["error"]
+        assert ShippingParcel.query.filter_by(order_id=order.id).one_or_none() is None
+        assert result["summary"]["created"] == 0
+        assert result["summary"]["failed"] == 1
+
+
+def test_existing_carrier_number_failure_is_not_adopted(app, shop_ids):
+    with app.app_context():
+        class ExistingBrokenClient(FakeCreateClient):
+            def create_order(self, payload):
+                raise AssertionError("should not create a new order")
+
+            def get_order(self, ref_no):
+                return [{"consignment_info": {
+                    "4px_tracking_no": "OLS-BROKEN-0002",
+                    "ref_no": ref_no,
+                    "get_no_mode": "C",
+                    "get_no_exmsg": "收件人邮编不在服务商服务范围内",
+                }}]
+
+        _set_creds(shop_ids["a"])
+        order = _order(shop_ids["a"], "7951", country="CA", postal="L0G 1M0")
+        result = _create(shop_ids["a"], [order.id], client_factory=ExistingBrokenClient)
+        row = result["results"][0]
+        assert row["status"] == "failed"
+        assert "换号失败" in row["error"]
+        assert ShippingParcel.query.filter_by(order_id=order.id).one_or_none() is None

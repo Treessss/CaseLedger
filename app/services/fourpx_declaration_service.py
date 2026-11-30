@@ -945,6 +945,32 @@ def _create_payload(order, row):
 
 
 
+def _carrier_number_error(data):
+    """Return the 4PX "service provider number" error carried by an otherwise accepted order.
+
+    4PX can create a consignment (status P) but fail to obtain the carrier number
+    when the postal code is outside the selected product's service area.  The
+    response then contains ``get_no_exmsg``; saving that as a normal parcel makes
+    the order look scan-ready when no physical label exists.
+    """
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except ValueError:
+            return ""
+    if not isinstance(data, dict):
+        return ""
+    info = data.get("consignment_info")
+    sources = [data, info] if isinstance(info, dict) else [data]
+    for source in sources:
+        message = str(source.get("get_no_exmsg") or "").strip()
+        if message:
+            return message
+        if str(source.get("get_no_mode") or "").upper() == "C":
+            return "4PX 获取服务商单号失败，请核对收件地址后重试"
+    return ""
+
+
 def _existing_tracking(client, ref_no):
     """创建报错/超时后按 ref_no 回查 4PX，避免重复建单。"""
     try:
@@ -963,7 +989,9 @@ def _existing_tracking(client, ref_no):
         tracking = str(info.get("4px_tracking_no") or "").strip()
         if tracking:
             return {"4px_tracking_no": tracking, "label_barcode": tracking,
-                    "ref_no": info.get("ref_no")}
+                    "ref_no": info.get("ref_no"),
+                    "get_no_exmsg": info.get("get_no_exmsg"),
+                    "get_no_mode": info.get("get_no_mode")}
     return None
 
 
@@ -1145,6 +1173,13 @@ def sync_manual_declarations(args, *, client_factory=None):
                             "status": "not_found", "error": "4PX 没有该订单的委托单，请确认是否已用客户单号申报"})
             not_found += 1
             continue
+        number_error = _carrier_number_error(found)
+        if number_error:
+            results.append({"order_id": order.id, "order_number": order.order_number,
+                            "status": "failed",
+                            "error": f"4PX 已收单但换号失败：{number_error[:240]}；请修改地址或物流产品后重试"})
+            failed += 1
+            continue
         tracking = found["4px_tracking_no"]
         if ShippingParcel.query.filter_by(shop_id=shop_id, label_number=tracking).first() is not None:
             results.append({"order_id": order.id, "order_number": order.order_number,
@@ -1243,6 +1278,12 @@ def create_declarations(args, *, client_factory=None):
         ref_no = str(order.order_number).lstrip("#")
         existing = _existing_tracking(client, ref_no)
         if existing:
+            number_error = _carrier_number_error(existing)
+            if number_error:
+                results.append({"order_id": order.id, "order_number": order.order_number,
+                                "status": "failed",
+                                "error": f"4PX 已收单但换号失败：{number_error[:240]}；请修改地址或物流产品后重试"})
+                continue
             parcel = _save_parcel(shop_id, order, existing)
             created += 1
             results.append({"order_id": order.id, "order_number": order.order_number,
@@ -1254,11 +1295,17 @@ def create_declarations(args, *, client_factory=None):
         except FourPxError as exc:
             existing = _existing_tracking(client, ref_no)
             if existing:
-                parcel = _save_parcel(shop_id, order, existing)
-                created += 1
-                results.append({"order_id": order.id, "order_number": order.order_number,
-                                "status": "created_after_retry", "parcel_id": parcel.id,
-                                "tracking_number": existing["4px_tracking_no"]})
+                number_error = _carrier_number_error(existing)
+                if number_error:
+                    results.append({"order_id": order.id, "order_number": order.order_number,
+                                    "status": "failed",
+                                    "error": f"4PX 已收单但换号失败：{number_error[:240]}；请修改地址或物流产品后重试"})
+                else:
+                    parcel = _save_parcel(shop_id, order, existing)
+                    created += 1
+                    results.append({"order_id": order.id, "order_number": order.order_number,
+                                    "status": "created_after_retry", "parcel_id": parcel.id,
+                                    "tracking_number": existing["4px_tracking_no"]})
             else:
                 detail = getattr(exc, "details", None) or str(exc)
                 # 加拿大智选邮编不可派送：记录该邮编，并自动用轻小件(S5058)重试一次
@@ -1280,6 +1327,12 @@ def create_declarations(args, *, client_factory=None):
                                 fb = json.loads(fallback_data)
                             except ValueError:
                                 fb = {}
+                        fb_error = _carrier_number_error(fb)
+                        if fb_error:
+                            results.append({"order_id": order.id, "order_number": order.order_number,
+                                            "status": "failed",
+                                            "error": f"回退轻小件仍换号失败：{fb_error[:240]}；请修改地址后重试"})
+                            continue
                         fallback_tracking = str(fb.get("4px_tracking_no") or "").strip()
                         if fallback_tracking:
                             fb_barcode = fb.get("label_barcode") or None
@@ -1313,6 +1366,12 @@ def create_declarations(args, *, client_factory=None):
                 data = json.loads(payload)
             except ValueError:
                 data = {}
+        number_error = _carrier_number_error(data)
+        if number_error:
+            results.append({"order_id": order.id, "order_number": order.order_number,
+                            "status": "failed",
+                            "error": f"4PX 已收单但换号失败：{number_error[:240]}；请修改地址或物流产品后重试"})
+            continue
         tracking = str(data.get("4px_tracking_no") or "").strip()
         if not tracking:
             results.append({"order_id": order.id, "order_number": order.order_number,
