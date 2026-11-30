@@ -130,3 +130,13 @@ def test_business_error_carries_4px_detail_message():
         client.create_order({"ref_no": "CL-ERR"})
     assert "4PX 未确认操作成功" in str(raised.value)
     assert "收件人地址必须包含数字和英文字母" in raised.value.details
+
+
+def test_cancel_order_uses_declared_request_number_and_reason():
+    session = FakeSession({"result": "1", "data": None})
+    client = FourPxClient("test-key", "test-secret", session=session)
+    assert client.cancel_order("21175", "地址不可达") is None
+    _, options = session.calls[0]
+    assert options["params"]["method"] == "ds.xms.order.cancel"
+    assert options["params"]["v"] == "1.0.0"
+    assert json.loads(options["data"]) == {"request_no": "21175", "cancel_reason": "地址不可达"}

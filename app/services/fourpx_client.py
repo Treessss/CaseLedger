@@ -17,7 +17,8 @@ ENDPOINTS = {
     "test": "https://open-test.4px.com/router/api/service",
     "production": "https://open.4px.com/router/api/service",
 }
-METHODS = frozenset({"ds.xms.order.create", "ds.xms.order.get", "ds.xms.label.get", "ds.xms.label.getlist",
+METHODS = frozenset({"ds.xms.order.create", "ds.xms.order.get", "ds.xms.order.cancel",
+                     "ds.xms.label.get", "ds.xms.label.getlist",
                      "tr.order.tracking.get", "ds.xms.order.getFreight"})
 
 
@@ -117,6 +118,15 @@ class FourPxClient:
         if not request_no:
             raise ValueError("4PX request_no is required")
         return self.call("ds.xms.order.get", {"request_no": request_no}, version="1.1.0")
+
+    def cancel_order(self, request_no, reason):
+        """Cancel a pre-declared consignment that has not been handed to 4PX."""
+        if not request_no:
+            raise ValueError("4PX request_no is required")
+        return self.call("ds.xms.order.cancel", {
+            "request_no": str(request_no),
+            "cancel_reason": str(reason or "仓库取消预报")[:128],
+        }, version="1.0.0")
 
     def get_predeclared_created_between(self, start_ms, end_ms):
         """Read only: 4PX limits a consignment creation-time query to 7 days."""
