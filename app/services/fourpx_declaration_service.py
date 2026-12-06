@@ -334,32 +334,16 @@ def _street_line(address):
     """Shopify 地址常拆成 address1/address2 两行，4PX 只有一个 street 字段。
 
     两行都要拼进 street（第二行常是单元/楼层/补充街道），否则面单会缺门牌或单元。
-    第二行与第一行重复时不再重复拼接；但第二行只有一个数字时不能仅因为
-    它出现在门牌号里就丢掉（例如 4280 Rue Broadway + 8 是 8 号房，不是重复）。
+    只有两行完整内容相同（忽略大小写和多余空白）时才去重；不再用“第二行是
+    第一行子串”这种宽松判断，避免把 4280 Rue Broadway + 8 这类单元号丢掉。
     """
     first = str(address.get("address1") or "").strip()
     second = str(address.get("address2") or "").strip()
     parts = [first] if first else []
     if second:
-        normalized_second = second.casefold()
-        if re.fullmatch(r"\d{1,8}", second):
-            # A bare number is usually an apartment/unit. Keep it unless the
-            # first line already contains the same unit marker or starts with
-            # the same number as a unit prefix.
-            unit_marker = re.search(
-                r"(?:apt|apartment|unit|suite|ste|flat|room|rm|floor|fl|#)\s*\.?\s*"
-                + re.escape(second) + r"(?=$|\W)",
-                first, re.IGNORECASE,
-            )
-            first_token = re.split(r"[\s,]+", first)[0] if first else ""
-            duplicate = bool(
-                unit_marker
-                or first_token == second
-                or re.match(rf"{re.escape(second)}[-/]", first)
-            )
-        else:
-            duplicate = normalized_second in first.casefold()
-        if not duplicate:
+        def normalized(value):
+            return re.sub(r"\s+", " ", value).strip().casefold()
+        if normalized(second) != normalized(first):
             parts.append(second)
     return ", ".join(parts)
 
