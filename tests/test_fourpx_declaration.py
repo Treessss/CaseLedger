@@ -844,6 +844,20 @@ def test_recipient_street_merges_shopify_address_lines(app):
     )
     assert _recipient(duplicate)["street"] == "79 Andrew Crescent"
 
+    def street(address1, address2):
+        return _recipient(SimpleNamespace(
+            shipping_address={"name": "T", "address1": address1, "address2": address2},
+            customer_name="T", customer_phone="", customer_email="",
+        ))["street"]
+
+    # 第二行只有数字时通常是单元/房间号，不能因为它碰巧出现在门牌号里就丢掉
+    assert street("4280 Rue Broadway", "8") == "4280 Rue Broadway, 8"
+    assert street("732 15th Street SE", "5") == "732 15th Street SE, 5"
+    # 第一行已经明确写了同一个房间号时才去重
+    assert street("485 B St Apt 4", "4") == "485 B St Apt 4"
+    assert street("115-2045 Stagecoach Drive", "115") == "115-2045 Stagecoach Drive"
+    assert street("4 Cedar Road", "4") == "4 Cedar Road"
+
 
 def test_wallet_case_is_caseease_only_and_men_wallet_is_eranoir_only(app, shop_ids):
     from app.services.fourpx_declaration_service import declaration_category
