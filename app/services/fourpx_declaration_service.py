@@ -968,8 +968,8 @@ def _carrier_number_error(data):
         message = str(source.get("get_no_exmsg") or "").strip()
         if message:
             return message
-        if str(source.get("get_no_mode") or "").upper() == "C":
-            return "4PX 获取服务商单号失败，请核对收件地址后重试"
+    # get_no_mode="C" alone is not a failure: valid consignments can carry the
+    # carrier barcode in logistics_channel_no while no error message is present.
     return ""
 
 

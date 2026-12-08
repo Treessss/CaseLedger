@@ -914,3 +914,23 @@ def test_existing_carrier_number_failure_is_not_adopted(app, shop_ids):
         assert row["status"] == "failed"
         assert "换号失败" in row["error"]
         assert ShippingParcel.query.filter_by(order_id=order.id).one_or_none() is None
+
+
+def test_carrier_mode_c_without_error_message_is_accepted(app, shop_ids):
+    class ValidModeCClient(FakeCreateClient):
+        def create_order(self, payload):
+            return {
+                "4px_tracking_no": "OLS-VALID-C-0001",
+                "label_barcode": "GV-VALID-C-0001",
+                "get_no_mode": "C",
+                "logistics_channel_no": "GV-VALID-C-0001",
+            }
+
+    with app.app_context():
+        _set_creds(shop_ids["a"])
+        order = _order(shop_ids["a"], "7952", country="CA", postal="L0G 1M0")
+        result = _create(shop_ids["a"], [order.id], client_factory=ValidModeCClient)
+        assert result["results"][0]["status"] == "created"
+        parcel = ShippingParcel.query.filter_by(order_id=order.id).one()
+        assert parcel.label_number == "OLS-VALID-C-0001"
+        assert parcel.label_barcode == "GV-VALID-C-0001"
