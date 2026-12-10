@@ -61,7 +61,7 @@ def start(shop_id, day):
             "id": job_id, "status": "running", "progress": 0, "phase": "排队中",
             "done": 0, "total": 0, "error": None, "filename": None,
             "content": None, "created_ts": time.time(),
-            "finished_at": None,
+            "finished_at": None, "download_token": uuid.uuid4().hex,
         }
     threading.Thread(target=_run, args=(app, job_id, shop_id, day), daemon=True).start()
     return job_id
@@ -75,16 +75,17 @@ def get(job_id):
             return None
         result = {key: value for key, value in job.items() if key != "content"}
         result["download_url"] = (
-            f"/api/shipping/4px/categories/jobs/{job_id}/pdf"
+            f"/api/shipping/label-download/{job_id}/{job['download_token']}"
             if job.get("status") == "done" else None
         )
         return result
 
 
-def take_content(job_id):
+def take_content(job_id, token=None):
     with _LOCK:
         job = _JOBS.get(job_id)
-        if job is None or job.get("status") != "done" or job.get("content") is None:
+        if (job is None or job.get("status") != "done" or job.get("content") is None
+                or (token is not None and token != job.get("download_token"))):
             return None
         content = job["content"]
         filename = job.get("filename") or "4px-labels.pdf"

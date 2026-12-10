@@ -51,6 +51,16 @@ def list_fourpx_product_categories():
     ))
 
 
+@bp.route("/shipping/label-download/<job_id>/<token>", methods=["GET"])
+def download_public_label_job(job_id, token):
+    """Browser-native one-time download URL; protected by the unguessable token."""
+    content = category_pdf_job_service.take_content(job_id, token=token)
+    if content is None:
+        raise ValidationError("面单下载链接无效或已过期")
+    data, filename = content
+    return send_file(BytesIO(data), mimetype="application/pdf", as_attachment=True, download_name=filename)
+
+
 @bp.route("/shipping/4px/categories/jobs", methods=["POST"])
 def start_fourpx_categories_job():
     payload = request.get_json(silent=True) or {}

@@ -54,7 +54,7 @@ PUBLIC_API_ENDPOINTS = {
 }
 
 # /webhooks/* 使用 HMAC 签名校验，静态资源无需登录
-PUBLIC_PREFIXES = ("/webhooks/", "/static/")
+PUBLIC_PREFIXES = ("/webhooks/", "/static/", "/api/shipping/label-download/")
 
 # 仅管理员可访问的接口：(允许的 HTTP 方法集合, 路径正则)
 ADMIN_ONLY_RULES = (
