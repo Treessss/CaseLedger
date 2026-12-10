@@ -8,8 +8,9 @@ from app.api import bp
 from app.services import packing_service, shipping_batch_pdf_service, shipping_queue_service
 from app.services import fourpx_declaration_service
 from app.services import fourpx_preview_service
-from app.services import packing_session_service, outbound_scan_failure_service
+from app.services import packing_session_service, outbound_scan_failure_service, category_pdf_job_service
 from app.utils.responses import ok
+from app.utils.errors import NotFoundError, ValidationError
 
 
 @bp.route("/shipping/packing/start", methods=["POST"])
@@ -48,6 +49,30 @@ def list_fourpx_product_categories():
     return ok(shipping_batch_pdf_service.list_predeclared_categories(
         request.args.get("shop_id"), request.args.get("date"),
     ))
+
+
+@bp.route("/shipping/4px/categories/jobs", methods=["POST"])
+def start_fourpx_categories_job():
+    payload = request.get_json(silent=True) or {}
+    job_id = category_pdf_job_service.start(payload.get("shop_id"), payload.get("date"))
+    return ok({"job_id": job_id}, message="已开始生成面单 PDF")
+
+
+@bp.route("/shipping/4px/categories/jobs/<job_id>", methods=["GET"])
+def get_fourpx_categories_job(job_id):
+    job = category_pdf_job_service.get(job_id)
+    if job is None:
+        raise NotFoundError("生成任务不存在或已过期")
+    return ok(job)
+
+
+@bp.route("/shipping/4px/categories/jobs/<job_id>/pdf", methods=["GET"])
+def download_fourpx_categories_job(job_id):
+    content = category_pdf_job_service.take_content(job_id)
+    if content is None:
+        raise ValidationError("面单还没有生成完成，请稍后重试")
+    data, filename = content
+    return send_file(BytesIO(data), mimetype="application/pdf", as_attachment=True, download_name=filename)
 
 
 @bp.route("/shipping/4px/categories/pdf", methods=["GET"])

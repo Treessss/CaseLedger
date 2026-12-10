@@ -137,6 +137,34 @@ export async function listFourPxProductCategories(shopId: number, date: string) 
   );
 }
 
+export interface FourPxCategoryJob {
+  id: string;
+  status: 'running' | 'done' | 'failed';
+  progress: number;
+  phase: string;
+  done: number;
+  total: number;
+  error?: string | null;
+}
+
+export async function startFourPxProductCategoriesJob(shopId: number, date: string) {
+  return request<{success: boolean; data: {job_id: string}}>('/api/shipping/4px/categories/jobs', {
+    method: 'POST', data: { shop_id: shopId, date },
+  });
+}
+
+export async function getFourPxProductCategoriesJob(jobId: string) {
+  return request<{success: boolean; data: FourPxCategoryJob}>(
+    `/api/shipping/4px/categories/jobs/${jobId}`, { method: 'GET' },
+  );
+}
+
+export async function downloadFourPxProductCategoriesJob(jobId: string) {
+  return request<Blob>(`/api/shipping/4px/categories/jobs/${jobId}/pdf`, {
+    method: 'GET', responseType: 'blob', timeout: 120000,
+  });
+}
+
 export async function downloadFourPxProductCategoriesPdf(shopId: number, date: string) {
   return request<Blob>('/api/shipping/4px/categories/pdf', {
     method: 'GET', params: { shop_id: shopId, date }, responseType: 'blob', timeout: 600000,

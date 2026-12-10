@@ -1,13 +1,15 @@
 import { FilePdfOutlined } from '@ant-design/icons';
 import { PageContainer } from '@ant-design/pro-components';
-import { Alert, Button, Card, DatePicker, message, Space, Table, Typography } from 'antd';
+import { Alert, Button, Card, DatePicker, message, Progress, Space, Table, Typography } from 'antd';
 import React, { useEffect, useState } from 'react';
 import { ShopRequiredNotice } from '@/components';
 import { ALL_SHOPS, getSelectedShopId } from '@/utils/shop';
 import { getErrorMessage } from '@/utils/error';
 import {
-  downloadFourPxProductCategoriesPdf,
+  downloadFourPxProductCategoriesJob,
+  getFourPxProductCategoriesJob,
   listFourPxProductCategories,
+  startFourPxProductCategoriesJob,
   type FourPxProductCategory,
 } from '@/services/shipping';
 
@@ -20,6 +22,10 @@ const LabelDownload: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  const [jobPhase, setJobPhase] = useState('');
+  const [jobProgress, setJobProgress] = useState(0);
+  const [jobDone, setJobDone] = useState(0);
+  const [jobTotal, setJobTotal] = useState(0);
 
   useEffect(() => {
     if (!loading && !downloading) return;
@@ -44,17 +50,38 @@ const LabelDownload: React.FC = () => {
   const download = async () => {
     if (!shopId || !date || downloading) return;
     setDownloading(true);
-    message.loading({ key: 'category-pdf', content: '已开始生成面单 PDF，正在读取并合并 4PX 面单，请勿关闭页面…', duration: 0 });
+    setJobPhase('正在创建生成任务');
+    setJobProgress(0);
+    setJobDone(0);
+    setJobTotal(0);
+    message.loading({ key: 'category-pdf', content: '已开始生成面单 PDF，请查看下方进度…', duration: 0 });
     try {
-      const content = await downloadFourPxProductCategoriesPdf(shopId, date);
-      const url = URL.createObjectURL(content);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `4px-labels-${date}-by-product.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const started = await startFourPxProductCategoriesJob(shopId, date);
+      const jobId = started.data.job_id;
+      // Poll until the background generator finishes. This keeps the HTTP
+      // request small and gives the operator a real progress percentage.
+      while (true) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1500));
+        const response = await getFourPxProductCategoriesJob(jobId);
+        const job = response.data;
+        setJobPhase(job.phase || '正在生成');
+        setJobProgress(job.progress || 0);
+        setJobDone(job.done || 0);
+        setJobTotal(job.total || 0);
+        if (job.status === 'failed') throw new Error(job.error || '面单生成失败');
+        if (job.status === 'done') {
+          const content = await downloadFourPxProductCategoriesJob(jobId);
+          const url = URL.createObjectURL(content);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = `4px-labels-${date}-by-product.pdf`;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+          break;
+        }
+      }
       message.destroy('category-pdf');
       message.success('已下载按产品分类的合并 PDF');
     } catch (error) {
@@ -81,14 +108,17 @@ const LabelDownload: React.FC = () => {
           </Button>
           <Button type="primary" icon={<FilePdfOutlined />} loading={downloading}
             disabled={!date || !categories.length || downloading} onClick={() => void download()}>
-            {downloading ? `生成中 ${elapsed}s` : '下载合并 PDF'}
+            {downloading ? `生成 ${jobProgress}% · ${elapsed}s` : '下载合并 PDF'}
           </Button>
           {!!totalLabels && <Typography.Text type="secondary">共 {totalLabels} 张面单</Typography.Text>}
         </Space>
-        {(loading || downloading) && <Alert showIcon type="info" style={{ marginTop: 12 }}
-          message={loading
-            ? `正在查询 4PX 产品分类，已等待 ${elapsed} 秒（通常需要 30–60 秒）`
-            : `正在生成合并 PDF，已等待 ${elapsed} 秒；共 ${totalLabels} 张面单，请勿关闭页面。`} />}
+        {(loading || downloading) && <div style={{ marginTop: 12 }}>
+          <Alert showIcon type="info"
+            message={loading
+              ? `正在查询 4PX 产品分类，已等待 ${elapsed} 秒（通常需要 30–60 秒）`
+              : `${jobPhase || '正在生成面单 PDF'} · 已等待 ${elapsed} 秒${jobTotal ? ` · 面单 ${jobDone}/${jobTotal}` : ''}`} />
+          {downloading && <Progress percent={jobProgress} status="active" style={{ marginTop: 8 }} />}
+        </div>}
         <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
           读取所选北京时间日期的全部 4PX 预申报面单。一个订单有多个商品时取数量最多的产品；每张面单只归入一个分类。
           分类名优先使用系统中配置的中文产品名；同一产品会先插入一张名称页，再放该产品的面单。

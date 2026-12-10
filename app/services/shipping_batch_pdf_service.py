@@ -365,12 +365,14 @@ def _category_separator_page(title):
     return PdfReader(BytesIO(buffer.getvalue()), strict=False).pages[0]
 
 
-def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf):
+def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf, progress=None):
     """One merged PDF: [category title page + labels] for every category.
 
     Small categories (<= 5 orders) are placed last. All labels for a day are
     fetched once and each tracking number belongs to exactly one category.
     """
+    if progress:
+        progress("正在读取 4PX 预申报", 0, 0)
     plan = _predeclared_category_plan(int(raw_shop_id), raw_day)
     shop = db.session.get(Shop, plan["shop_id"])
     if shop is None:
@@ -390,13 +392,17 @@ def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf):
     if not jobs:
         raise ValidationError("该日期没有可下载的 4PX 预申报面单")
 
+    if progress:
+        progress("正在获取 4PX 面单", 0, len(jobs))
     try:
         fetched = _fetch_predeclared_pages(
-            jobs, credentials, shop.fourpx_environment, download_pdf,
+            jobs, credentials, shop.fourpx_environment, download_pdf, progress=progress,
         )
     except (ApiError, FourPxError, PdfReadError, ValueError, TypeError) as exc:
         raise ValidationError(f"4PX 面单下载失败：{exc}") from exc
 
+    if progress:
+        progress("正在合并 PDF", len(jobs), len(jobs))
     writer = PdfWriter()
     total_pages = 0
     for category, items in ordered_groups:
@@ -413,12 +419,19 @@ def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf):
                 raise ValidationError("面单总页数超过 1000 页，请缩小日期范围")
     output = BytesIO()
     writer.write(output)
+    if progress:
+        progress("生成完成", 1, 1)
     return output.getvalue(), f"4px-labels-{plan['date']}-by-product.pdf"
 
 
-def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf):
+def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf, progress=None):
     """Fetch label pages, using 4PX's 30-label batch API where possible."""
     pages = {}
+    total = len(jobs)
+    done = 0
+    def report():
+        if progress:
+            progress("正在获取 4PX 面单", done, total)
     by_code = defaultdict(list)
     for job in jobs:
         if job.get("product_code"):
@@ -437,6 +450,8 @@ def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf):
         if not code:
             for job in group:
                 pages[job["tracking"]] = single(job)
+                done += 1
+                report()
             continue
         for offset in range(0, len(group), 30):
             chunk = group[offset:offset + 30]
@@ -447,9 +462,13 @@ def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf):
                     raise ValidationError("4PX 批量面单页数不符")
                 for job, page in zip(chunk, reader.pages):
                     pages[job["tracking"]] = [page]
+                    done += 1
+                    report()
             except (ApiError, FourPxError, PdfReadError, ValueError, TypeError, ValidationError):
                 for job in chunk:
                     pages[job["tracking"]] = single(job)
+                    done += 1
+                    report()
     return pages
 
 
