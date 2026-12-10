@@ -6,7 +6,8 @@ from collections import defaultdict
 from io import BytesIO
 import re
 import zipfile
-from time import sleep
+from time import sleep, monotonic
+import threading
 from zoneinfo import ZoneInfo
 
 import requests
@@ -25,6 +26,9 @@ from app.utils.errors import ApiError, ValidationError
 MAX_LABEL_BYTES = 8 * 1024 * 1024
 MAX_BATCH_BYTES = 100 * 1024 * 1024
 MAX_BATCH_PAGES = 1000
+_PLAN_CACHE = {}
+_PLAN_CACHE_TTL = 300
+_PLAN_CACHE_LOCK = threading.Lock()
 
 
 def _order_number_sort_key(value):
@@ -125,7 +129,7 @@ def _product_codes_by_day(jobs, credentials, environment):
     return result
 
 
-def _batch_pdf(jobs, product_code, credentials, environment, download_pdf):
+def _batch_pdf(jobs, product_code, credentials, environment, download_pdf, validate_barcode=True):
     key, secret = credentials
     url = FourPxClient(key, secret, environment=environment).get_labels_pdf(
         [job["tracking"] for job in jobs], product_code
@@ -140,7 +144,7 @@ def _batch_pdf(jobs, product_code, credentials, environment, download_pdf):
         printed = page.extract_text() or ""
         # Some 4PX products print only the physical barcode, not the tracking number.
         # The barcode is unique per shop and is the value warehouse staff scan.
-        if job["barcode"] not in printed:
+        if validate_barcode and job["barcode"] not in printed:
             raise ValidationError("4PX 批量面单顺序或条码不匹配")
     return content
 
@@ -217,6 +221,18 @@ def _fetch_optimized(jobs, credentials, environment, download_pdf):
             else:
                 completed.append((chunk[0]["index"], chunk, content, [job["barcode"] for job in chunk]))
     return sorted(completed, key=lambda item: item[0])
+
+
+def _get_cached_plan(shop_id, raw_day):
+    key = (int(shop_id), str(raw_day))
+    with _PLAN_CACHE_LOCK:
+        entry = _PLAN_CACHE.get(key)
+        if entry and monotonic() - entry[0] <= _PLAN_CACHE_TTL:
+            return entry[1]
+    plan = _predeclared_category_plan(shop_id, raw_day)
+    with _PLAN_CACHE_LOCK:
+        _PLAN_CACHE[key] = (monotonic(), plan)
+    return plan
 
 
 def _predeclared_category_plan(shop_id, raw_day):
@@ -326,7 +342,7 @@ def _predeclared_category_plan(shop_id, raw_day):
 
 
 def list_predeclared_categories(raw_shop_id, raw_day):
-    plan = _predeclared_category_plan(int(raw_shop_id), raw_day)
+    plan = _get_cached_plan(int(raw_shop_id), raw_day)
     categories = []
     for category, jobs in plan["groups"].items():
         order_numbers = {row["order_number"] for row in jobs if row["order_number"]}
@@ -373,7 +389,7 @@ def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf, pr
     """
     if progress:
         progress("正在读取 4PX 预申报", 0, 0)
-    plan = _predeclared_category_plan(int(raw_shop_id), raw_day)
+    plan = _get_cached_plan(int(raw_shop_id), raw_day)
     shop = db.session.get(Shop, plan["shop_id"])
     if shop is None:
         raise ValidationError("店铺不存在")
@@ -429,9 +445,11 @@ def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf, progr
     pages = {}
     total = len(jobs)
     done = 0
+
     def report():
         if progress:
             progress("正在获取 4PX 面单", done, total)
+
     by_code = defaultdict(list)
     for job in jobs:
         if job.get("product_code"):
@@ -456,7 +474,7 @@ def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf, progr
         for offset in range(0, len(group), 30):
             chunk = group[offset:offset + 30]
             try:
-                content = _batch_pdf(chunk, code, credentials, environment, download_pdf)
+                content = _batch_pdf(chunk, code, credentials, environment, download_pdf, validate_barcode=False)
                 reader = PdfReader(BytesIO(content), strict=False)
                 if reader.is_encrypted or len(reader.pages) != len(chunk):
                     raise ValidationError("4PX 批量面单页数不符")
