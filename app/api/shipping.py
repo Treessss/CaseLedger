@@ -43,6 +43,21 @@ def download_ready_labels_pdf():
     return send_file(BytesIO(content), mimetype="application/pdf", as_attachment=True, download_name=filename)
 
 
+@bp.route("/shipping/4px/categories", methods=["GET"])
+def list_fourpx_product_categories():
+    return ok(shipping_batch_pdf_service.list_predeclared_categories(
+        request.args.get("shop_id"), request.args.get("date"),
+    ))
+
+
+@bp.route("/shipping/4px/categories/pdf", methods=["GET"])
+def download_fourpx_product_categories():
+    content, filename = shipping_batch_pdf_service.build_categories_zip(
+        request.args.get("shop_id"), request.args.get("date"),
+    )
+    return send_file(BytesIO(content), mimetype="application/zip", as_attachment=True, download_name=filename)
+
+
 @bp.route("/shipping/4px/product-labels/pdf", methods=["GET"])
 def download_product_labels_pdf():
     content, filename = shipping_batch_pdf_service.build_product_labels_pdf(

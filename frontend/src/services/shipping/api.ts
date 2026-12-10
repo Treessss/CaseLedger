@@ -122,9 +122,24 @@ export async function downloadReadyLabelsPdf(shopId: number) {
   });
 }
 
-export async function downloadProductLabelsPdf(shopId: number, date: string, product: string) {
-  return request<Blob>('/api/shipping/4px/product-labels/pdf', {
-    method: 'GET', params: { shop_id: shopId, date, product }, responseType: 'blob', timeout: 600000,
+export interface FourPxProductCategory {
+  category: string;
+  order_count: number;
+  label_count: number;
+  order_numbers: string[];
+}
+
+export async function listFourPxProductCategories(shopId: number, date: string) {
+  return request<{success: boolean; data: {total_labels: number; categories: FourPxProductCategory[]}}>(
+    '/api/shipping/4px/categories', {
+      method: 'GET', params: { shop_id: shopId, date }, timeout: 120000,
+    },
+  );
+}
+
+export async function downloadFourPxProductCategoriesZip(shopId: number, date: string) {
+  return request<Blob>('/api/shipping/4px/categories/pdf', {
+    method: 'GET', params: { shop_id: shopId, date }, responseType: 'blob', timeout: 600000,
   });
 }
 

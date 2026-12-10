@@ -2,8 +2,10 @@
 
 from datetime import date, datetime, time, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
+from collections import defaultdict
 from io import BytesIO
 import re
+import zipfile
 from time import sleep
 from zoneinfo import ZoneInfo
 
@@ -215,6 +217,167 @@ def _fetch_optimized(jobs, credentials, environment, download_pdf):
             else:
                 completed.append((chunk[0]["index"], chunk, content, [job["barcode"] for job in chunk]))
     return sorted(completed, key=lambda item: item[0])
+
+
+def _predeclared_category_plan(shop_id, raw_day):
+    """Assign every 4PX predeclared tracking number to exactly one product category.
+
+    For a multi-product order, the category is the product with the highest
+    total quantity. Ties use a deterministic title/id order so repeated previews
+    and downloads cannot put the same label in different categories.
+    """
+    try:
+        day = date.fromisoformat(str(raw_day or ""))
+    except ValueError as exc:
+        raise ValidationError("请选择有效的北京时间日期") from exc
+    if day > datetime.now(ZoneInfo("Asia/Shanghai")).date():
+        raise ValidationError("不能查询未来日期")
+    shop = db.session.get(Shop, shop_id)
+    if shop is None:
+        raise ValidationError("店铺不存在")
+    try:
+        credentials = shop.get_fourpx_credentials()
+    except ShopCredentialError as exc:
+        raise ValidationError(str(exc)) from exc
+    start = datetime.combine(day, time.min, ZoneInfo("Asia/Shanghai")).astimezone(ZoneInfo("UTC"))
+    end = start + timedelta(days=1)
+    from app.services.fourpx_preview_service import _fetch_predeclared
+
+    try:
+        raw_rows = _fetch_predeclared(
+            FourPxClient(credentials[0], credentials[1], environment=shop.fourpx_environment),
+            start, end, day,
+        )
+    except FourPxError as exc:
+        raise ValidationError(str(exc)) from exc
+    refs = set()
+    for entry in raw_rows:
+        info = entry.get("consignment_info") if isinstance(entry, dict) else None
+        if isinstance(info, dict):
+            value = str(info.get("ref_no") or "").strip().lstrip("#")
+            if value:
+                refs.add(value)
+    candidates = refs | {f"#{value}" for value in refs}
+    orders = Order.query.filter(
+        Order.shop_id == shop_id, Order.order_number.in_(candidates),
+    ).all() if candidates else []
+    by_ref = defaultdict(list)
+    for order in orders:
+        by_ref[str(order.order_number or "").lstrip("#")].append(order)
+    jobs = {}
+    for entry in raw_rows:
+        info = entry.get("consignment_info") if isinstance(entry, dict) else None
+        if not isinstance(info, dict):
+            continue
+        tracking = str(info.get("4px_tracking_no") or "").strip()
+        if not tracking or tracking in jobs:
+            continue
+        ref = str(info.get("ref_no") or "").strip().lstrip("#")
+        matches = by_ref.get(ref, [])
+        if len(matches) != 1:
+            category = "未匹配本地订单" if not matches else "多个本地订单匹配"
+            order_number = None
+        else:
+            order = matches[0]
+            order_number = order.order_number
+            totals = defaultdict(int)
+            for item in order.items:
+                quantity = max(int(item.quantity or 0), 0)
+                if quantity > 0:
+                    totals[str(item.title or "").strip() or "未命名商品"] += quantity
+            if not totals:
+                category = "订单无商品明细"
+            else:
+                max_quantity = max(totals.values())
+                # Stable tie-break: same order always lands in the same category.
+                category = sorted(title for title, quantity in totals.items()
+                                  if quantity == max_quantity)[0]
+        jobs[tracking] = {"tracking": tracking, "category": category,
+                          "order_number": order_number, "ref": ref}
+    groups = defaultdict(list)
+    for job in jobs.values():
+        groups[job["category"]].append(job)
+    for category_items in groups.values():
+        category_items.sort(key=lambda row: _order_number_sort_key(row["order_number"] or row["ref"]))
+    return {"date": day.isoformat(), "shop_id": shop_id,
+            "groups": dict(sorted(groups.items(), key=lambda item: (-len(item[1]), item[0].casefold())))}
+
+
+def list_predeclared_categories(raw_shop_id, raw_day):
+    plan = _predeclared_category_plan(int(raw_shop_id), raw_day)
+    categories = []
+    for category, jobs in plan["groups"].items():
+        order_numbers = {row["order_number"] for row in jobs if row["order_number"]}
+        categories.append({
+            "category": category,
+            "order_count": len(order_numbers),
+            "label_count": len(jobs),
+            "order_numbers": sorted(order_numbers, key=_order_number_sort_key),
+        })
+    return {"date": plan["date"], "shop_id": plan["shop_id"],
+            "total_labels": sum(row["label_count"] for row in categories),
+            "categories": categories}
+
+
+def build_categories_zip(raw_shop_id, raw_day, *, download_pdf=_download_pdf):
+    """Download every predeclared label for a day and package one PDF per category."""
+    plan = _predeclared_category_plan(int(raw_shop_id), raw_day)
+    shop = db.session.get(Shop, plan["shop_id"])
+    if shop is None:
+        raise ValidationError("店铺不存在")
+    try:
+        credentials = shop.get_fourpx_credentials()
+    except ShopCredentialError as exc:
+        raise ValidationError(str(exc)) from exc
+    jobs = [job for items in plan["groups"].values() for job in items]
+    if not jobs:
+        raise ValidationError("该日期没有 4PX 预申报面单")
+
+    def fetch(job):
+        label = fetch_label_data(credentials[0], credentials[1], shop.fourpx_environment, job["tracking"])
+        return job, label, download_pdf(label["pdf_url"])
+
+    fetched = {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(fetch, job) for job in jobs]
+        for future in futures:
+            try:
+                job, label, content = future.result()
+            except (ApiError, FourPxError, PdfReadError, ValueError, TypeError) as exc:
+                raise ValidationError(f"4PX 面单下载失败：{exc}") from exc
+            fetched[job["tracking"]] = (label, content)
+
+    output = BytesIO()
+    total_pages = 0
+    used_names = set()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        for category, items in plan["groups"].items():
+            writer = PdfWriter()
+            category_pages = 0
+            for job in items:
+                label, content = fetched[job["tracking"]]
+                reader = PdfReader(BytesIO(content), strict=False)
+                if reader.is_encrypted or not reader.pages:
+                    raise ValidationError("4PX 面单为空或已加密")
+                if len(reader.pages) > 10:
+                    raise ValidationError(f"订单 {job['tracking']} 的面单页数异常")
+                for page in reader.pages:
+                    writer.add_page(page)
+                    category_pages += 1
+            total_pages += category_pages
+            if total_pages > MAX_BATCH_PAGES:
+                raise ValidationError("面单总页数超过 1000 页，请缩小日期范围")
+            safe = re.sub(r"[^A-Za-z0-9_-]+", "-", category).strip("-")[:60] or "未分类"
+            name = f"{safe}.pdf"
+            suffix = 2
+            while name in used_names:
+                name = f"{safe}-{suffix}.pdf"
+                suffix += 1
+            used_names.add(name)
+            buf = BytesIO()
+            writer.write(buf)
+            archive.writestr(name, buf.getvalue())
+    return output.getvalue(), f"4px-labels-{plan['date']}-by-product.zip"
 
 
 def build_product_labels_pdf(raw_shop_id, raw_day, product_keyword, *, download_pdf=_download_pdf):
