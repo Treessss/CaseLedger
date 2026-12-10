@@ -73,7 +73,12 @@ def get(job_id):
         job = _JOBS.get(job_id)
         if job is None:
             return None
-        return {key: value for key, value in job.items() if key != "content"}
+        result = {key: value for key, value in job.items() if key != "content"}
+        result["download_url"] = (
+            f"/api/shipping/4px/categories/jobs/{job_id}/pdf"
+            if job.get("status") == "done" else None
+        )
+        return result
 
 
 def take_content(job_id):

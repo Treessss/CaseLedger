@@ -6,7 +6,6 @@ import { ShopRequiredNotice } from '@/components';
 import { ALL_SHOPS, getSelectedShopId } from '@/utils/shop';
 import { getErrorMessage } from '@/utils/error';
 import {
-  downloadFourPxProductCategoriesJob,
   getFourPxProductCategoriesJob,
   listFourPxProductCategories,
   startFourPxProductCategoriesJob,
@@ -70,15 +69,14 @@ const LabelDownload: React.FC = () => {
         setJobTotal(job.total || 0);
         if (job.status === 'failed') throw new Error(job.error || '面单生成失败');
         if (job.status === 'done') {
-          const content = await downloadFourPxProductCategoriesJob(jobId);
-          const url = URL.createObjectURL(content);
+          // Use a native browser download instead of holding a 6MB blob in
+          // Axios; this avoids the long-lived XHR/network-error path entirely.
           const link = document.createElement('a');
-          link.href = url;
+          link.href = job.download_url || `/api/shipping/4px/categories/jobs/${jobId}/pdf`;
           link.download = `4px-labels-${date}-by-product.pdf`;
           document.body.appendChild(link);
           link.click();
           link.remove();
-          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
           break;
         }
       }

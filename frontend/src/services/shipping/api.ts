@@ -145,6 +145,7 @@ export interface FourPxCategoryJob {
   done: number;
   total: number;
   error?: string | null;
+  download_url?: string | null;
 }
 
 export async function startFourPxProductCategoriesJob(shopId: number, date: string) {
