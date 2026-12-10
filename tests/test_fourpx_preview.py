@@ -325,3 +325,29 @@ def test_bind_only_endpoint_enforces_shop_permission(app, client, sub_a_headers,
                            json={"shop_id": shop_ids["b"], "date": "2026-09-30",
                                  "pairs": [{"customer_reference": "B0", "tracking_number": "X"}]})
     assert response.status_code == 403
+
+
+def test_preview_retries_failed_full_day_in_smaller_windows(app, shop_ids):
+    from app.services.fourpx_client import FourPxError
+
+    class FlakyClient(FakeClient):
+        calls = []
+
+        def get_predeclared_created_between(self, start_ms, end_ms):
+            FlakyClient.calls.append((start_ms, end_ms))
+            if end_ms - start_ms >= 6 * 60 * 60 * 1000:
+                raise FourPxError("4PX 查询超时")
+            return [{"consignment_info": {"ref_no": "A0", "4px_tracking_no": "TRACK-CHUNK",
+                                          "consignment_status": "P"}}]
+
+    with app.app_context():
+        shop = db.session.get(Shop, shop_ids["a"])
+        shop.set_fourpx_credentials("test-key", "test-secret")
+        order = Order.query.filter_by(shop_id=shop.id, order_number="#A0").one()
+        with app.test_request_context():
+            g.current_user = {"authority": "admin"}
+            result = preview_predeclared({"shop_id": shop.id, "date": "2026-09-30"},
+                                         client_factory=FlakyClient)
+        assert result["total"] == 1
+        assert result["rows"][0]["tracking_number"] == "TRACK-CHUNK"
+        assert len(FlakyClient.calls) >= 4

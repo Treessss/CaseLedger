@@ -35,6 +35,63 @@ def _order_number(value):
     return str(value or "").strip().removeprefix("#")
 
 
+def _fetch_predeclared_window(client, start, end):
+    """Fetch one 4PX creation-time window, splitting oversized failures.
+
+    4PX's full-day ``ds.xms.order.get`` call can time out when the day contains
+    many consignments.  Individual 3–6 hour windows work, so split recursively
+    rather than returning an empty/error preview for the whole day.
+    """
+    try:
+        return _rows(client.get_predeclared_created_between(
+            int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+        ))
+    except FourPxError:
+        if end - start <= timedelta(hours=3):
+            raise
+        middle = start + (end - start) / 2
+        return (_fetch_predeclared_window(client, start, middle)
+                + _fetch_predeclared_window(client, middle, end))
+
+
+def _fetch_predeclared(client, start, end, day):
+    """Use the full-day call when safe, but chunk today's / failing ranges."""
+    if day == datetime.now(BEIJING).date():
+        windows = []
+        cursor = start
+        while cursor < end:
+            window_end = min(cursor + timedelta(hours=6), end)
+            windows.append((cursor, window_end))
+            cursor = window_end
+    else:
+        try:
+            return _rows(client.get_predeclared_created_between(
+                int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+            ))
+        except FourPxError:
+            windows = [(start, start + timedelta(hours=6)),
+                       (start + timedelta(hours=6), start + timedelta(hours=12)),
+                       (start + timedelta(hours=12), start + timedelta(hours=18)),
+                       (start + timedelta(hours=18), end)]
+    rows = []
+    for window_start, window_end in windows:
+        if window_start < window_end:
+            rows.extend(_fetch_predeclared_window(client, window_start, window_end))
+    # Window boundaries can theoretically overlap after retries; keep the first
+    # occurrence of each 4PX pair so the preview does not report a false duplicate.
+    seen = set()
+    unique = []
+    for item in rows:
+        info = item.get("consignment_info") if isinstance(item, dict) else None
+        info = info if isinstance(info, dict) else {}
+        key = (str(info.get("ref_no") or ""), str(info.get("4px_tracking_no") or ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+    return unique
+
+
 def preview_predeclared(payload, *, client_factory=FourPxClient, selected_pairs=None):
     shop_id = _shop_id(payload.get("shop_id"))
     raw_day = str(payload.get("date") or "")
@@ -54,12 +111,12 @@ def preview_predeclared(payload, *, client_factory=FourPxClient, selected_pairs=
     except ShopCredentialError as exc:
         raise ValidationError(str(exc)) from exc
     try:
-        data = client_factory(app_key, app_secret, environment=shop.fourpx_environment).get_predeclared_created_between(
-            int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+        raw_rows = _fetch_predeclared(
+            client_factory(app_key, app_secret, environment=shop.fourpx_environment),
+            start, end, day,
         )
     except FourPxError as exc:
         raise ValidationError(str(exc)) from exc
-    raw_rows = _rows(data)
     refs = [_order_number(item.get("consignment_info", {}).get("ref_no"))
             for item in raw_rows if isinstance(item, dict) and isinstance(item.get("consignment_info"), dict)]
     refs = [ref for ref in refs if ref]
