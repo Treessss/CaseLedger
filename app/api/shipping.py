@@ -43,6 +43,14 @@ def download_ready_labels_pdf():
     return send_file(BytesIO(content), mimetype="application/pdf", as_attachment=True, download_name=filename)
 
 
+@bp.route("/shipping/4px/product-labels/pdf", methods=["GET"])
+def download_product_labels_pdf():
+    content, filename = shipping_batch_pdf_service.build_product_labels_pdf(
+        request.args.get("shop_id"), request.args.get("date"), request.args.get("product"),
+    )
+    return send_file(BytesIO(content), mimetype="application/pdf", as_attachment=True, download_name=filename)
+
+
 @bp.route("/shipping/scan", methods=["POST"])
 def scan_shipping_label():
     return ok(shipping_queue_service.scan_by_label(request.get_json(silent=True) or {}),

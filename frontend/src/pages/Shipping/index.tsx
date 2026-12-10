@@ -7,7 +7,7 @@ import type { InputRef } from 'antd';
 import React, { useEffect, useRef, useState } from 'react';
 import { bindAfterSaleFourPx, fetchAfterSaleLabel, previewAfterSaleFourPx, previewCfShopify, writebackCfShopify, type CfFourPxRow, type CfShopifyPreview } from '@/services/afterSales';
 import type { ReadyAfterSale } from '@/services/shipping';
-import { batchBindFourPxPredeclared, bindFourPxPredeclared, downloadReadyLabelsPdf, listReadyOrders, previewFourPxPredeclared, scanShippingLabel, type FourPxBatchOrderResult, type FourPxPreview, type FourPxPreviewRow, type ReadyOrder, type ReadySummary } from '@/services/shipping';
+import { batchBindFourPxPredeclared, bindFourPxPredeclared, downloadProductLabelsPdf, downloadReadyLabelsPdf, listReadyOrders, previewFourPxPredeclared, scanShippingLabel, type FourPxBatchOrderResult, type FourPxPreview, type FourPxPreviewRow, type ReadyOrder, type ReadySummary } from '@/services/shipping';
 import { writebackShopifyTracking } from '@/services/orders';
 import { runConcurrentBatches } from '@/utils/concurrentBatches';
 import { getErrorMessage } from '@/utils/error';
@@ -39,6 +39,9 @@ const Shipping: React.FC = () => {
   const [scanNumber, setScanNumber] = useState('');
   const [scanning, setScanning] = useState(false);
   const [downloadingLabels, setDownloadingLabels] = useState(false);
+  const [productLabelDate, setProductLabelDate] = useState<string>();
+  const [productLabelKeyword, setProductLabelKeyword] = useState('');
+  const [productLabelDownloading, setProductLabelDownloading] = useState(false);
   const [previewDate, setPreviewDate] = useState<string>();
   const [previewLoading, setPreviewLoading] = useState(false);
   const [bindingTracking, setBindingTracking] = useState<string>();
@@ -69,6 +72,33 @@ const Shipping: React.FC = () => {
   const [summary, setSummary] = useState<ReadySummary>({
     ready_orders: 0, awaiting_labels: 0, ready_to_scan: 0, partially_scanned: 0, after_sale_ready: 0,
   });
+
+  const downloadProductLabels = async () => {
+    if (!shopId || !productLabelDate || !productLabelKeyword.trim() || productLabelDownloading) {
+      message.warning('请先选择日期并填写产品名称关键词');
+      return;
+    }
+    setProductLabelDownloading(true);
+    try {
+      const content = await downloadProductLabelsPdf(shopId, productLabelDate, productLabelKeyword.trim());
+      const url = URL.createObjectURL(content);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `4px-product-labels-${productLabelDate}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      message.success('已按产品汇总下载 4PX 面单 PDF');
+    } catch (error) {
+      let detail = getErrorMessage(error, '按产品下载面单失败，请核对日期和产品名称');
+      const body = (error as { response?: { data?: unknown } })?.response?.data;
+      if (body instanceof Blob) {
+        try { detail = (JSON.parse(await body.text()) as { message?: string }).message || detail; } catch { /* use fallback */ }
+      }
+      message.error(detail, 8);
+    } finally { setProductLabelDownloading(false); }
+  };
 
   const scan = async () => {
     if (!shopId || !scanNumber.trim() || scanning) return;
@@ -463,6 +493,26 @@ const Shipping: React.FC = () => {
         </Space.Compact>
         <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
           多包裹须全部扫齐才完成出库。
+        </Typography.Paragraph>
+      </Card>
+      <Card title="按产品汇总下载 4PX 面单" style={{ marginBottom: 16 }}>
+        <Space wrap>
+          <DatePicker onChange={(_, dateString) => setProductLabelDate(typeof dateString === 'string' ? dateString : undefined)} />
+          <Input
+            value={productLabelKeyword}
+            onChange={(event) => setProductLabelKeyword(event.target.value)}
+            placeholder="产品名称关键词，例如 Dopamine Contrast Color iPhone Case"
+            style={{ width: screens.md ? 420 : '100%' }}
+            allowClear
+          />
+          <Button type="primary" loading={productLabelDownloading}
+            disabled={!productLabelDate || !productLabelKeyword.trim() || productLabelDownloading}
+            onClick={() => void downloadProductLabels()}>
+            按产品下载面单 PDF
+          </Button>
+        </Space>
+        <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
+          按北京时间选择 4PX 预申报日期，输入产品名称关键词；只汇总该日期、该店铺、待出库且商品标题匹配的 4PX 面单，并合并成一个 PDF。下载面单会把 4PX 对应单标记为已打印，但不会改变仓库出库状态。
         </Typography.Paragraph>
       </Card>
       <Card title="4PX 预申报对单预览" style={{ marginBottom: 16 }}>

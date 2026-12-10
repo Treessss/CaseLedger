@@ -1,6 +1,6 @@
 """Merge today's currently printable 4PX labels into one original-size PDF."""
 
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 import re
@@ -12,7 +12,7 @@ from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PdfReadError
 
 from app import db
-from app.models import AfterSale, Order, ShippingParcel
+from app.models import AfterSale, Order, ShippingParcel, Shop
 from app.models.shop import ShopCredentialError
 from app.services.fourpx_client import FourPxClient, FourPxError
 from app.services.fourpx_label_service import _trusted_pdf_url, fetch_label_data, get_parcel_label
@@ -215,6 +215,112 @@ def _fetch_optimized(jobs, credentials, environment, download_pdf):
             else:
                 completed.append((chunk[0]["index"], chunk, content, [job["barcode"] for job in chunk]))
     return sorted(completed, key=lambda item: item[0])
+
+
+def build_product_labels_pdf(raw_shop_id, raw_day, product_keyword, *, download_pdf=_download_pdf):
+    """Merge 4PX labels for one predeclared date + product-title keyword.
+
+    This is a picking/download helper, not a stock allocation: every matching
+    predeclared consignment for the selected Beijing date and product is
+    fetched, its PDF is merged in order-number order, and no order state is
+    changed.
+    """
+    shop_id = _shop_id(raw_shop_id)
+    try:
+        day = date.fromisoformat(str(raw_day or ""))
+    except ValueError as exc:
+        raise ValidationError("请选择有效的北京时间日期") from exc
+    if day > datetime.now(ZoneInfo("Asia/Shanghai")).date():
+        raise ValidationError("不能查询未来日期")
+    keyword = str(product_keyword or "").strip()[:120]
+    if not keyword:
+        raise ValidationError("请输入产品名称关键词")
+    shop = db.session.get(Shop, shop_id)
+    if shop is None:
+        raise ValidationError("店铺不存在")
+    try:
+        credentials = shop.get_fourpx_credentials()
+    except ShopCredentialError as exc:
+        raise ValidationError(str(exc)) from exc
+    start = datetime.combine(day, time.min, ZoneInfo("Asia/Shanghai")).astimezone(ZoneInfo("UTC"))
+    end = start + timedelta(days=1)
+    from app.services.fourpx_preview_service import _fetch_predeclared
+
+    try:
+        raw_rows = _fetch_predeclared(
+            FourPxClient(credentials[0], credentials[1], environment=shop.fourpx_environment),
+            start, end, day,
+        )
+    except FourPxError as exc:
+        raise ValidationError(str(exc)) from exc
+    wanted = keyword.casefold()
+    refs = set()
+    for entry in raw_rows:
+        info = entry.get("consignment_info") if isinstance(entry, dict) else None
+        if isinstance(info, dict):
+            ref = str(info.get("ref_no") or "").strip().lstrip("#")
+            if ref:
+                refs.add(ref)
+    candidates = refs | {f"#{ref}" for ref in refs}
+    orders = Order.query.filter(
+        Order.shop_id == shop_id, Order.order_number.in_(candidates),
+        Order.warehouse_status == "pending", Order.cancelled_at.is_(None),
+    ).all() if candidates else []
+    by_ref = {}
+    for order in orders:
+        by_ref.setdefault(str(order.order_number or "").lstrip("#"), order)
+    matches = []
+    seen_tracking = set()
+    for entry in raw_rows:
+        info = entry.get("consignment_info") if isinstance(entry, dict) else None
+        if not isinstance(info, dict):
+            continue
+        ref = str(info.get("ref_no") or "").strip().lstrip("#")
+        tracking = str(info.get("4px_tracking_no") or "").strip()
+        order = by_ref.get(ref)
+        if order is None or not tracking or tracking in seen_tracking:
+            continue
+        if str(info.get("consignment_status") or "").upper() not in ("P", "V", "H", "C", "F"):
+            continue
+        if not any(wanted in str(item.title or "").casefold()
+                   for item in order.items if int(item.quantity or 0) > 0):
+            continue
+        seen_tracking.add(tracking)
+        matches.append((order.order_number, tracking))
+    if not matches:
+        raise ValidationError(f"没有找到「{keyword}」在 {day.isoformat()} 的可下载 4PX 面单")
+    matches.sort(key=lambda item: _order_number_sort_key(item[0]))
+
+    def fetch(job):
+        order_number, tracking = job
+        label = fetch_label_data(credentials[0], credentials[1], shop.fourpx_environment, tracking)
+        return order_number, tracking, label, download_pdf(label["pdf_url"])
+
+    writer = PdfWriter()
+    bytes_total = 0
+    page_total = 0
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(fetch, job) for job in matches]
+        for future in futures:
+            try:
+                _, _, label, content = future.result()
+            except (ApiError, FourPxError, PdfReadError, ValueError, TypeError) as exc:
+                raise ValidationError(f"产品面单下载失败：{exc}") from exc
+            reader = PdfReader(BytesIO(content), strict=False)
+            if reader.is_encrypted or not reader.pages:
+                raise ValidationError("4PX 面单为空或已加密")
+            if len(reader.pages) > 10:
+                raise ValidationError(f"订单 {label.get('label_barcode') or ''} 的面单页数异常")
+            bytes_total += len(content)
+            page_total += len(reader.pages)
+            if bytes_total > MAX_BATCH_BYTES or page_total > MAX_BATCH_PAGES:
+                raise ValidationError("合并后的面单超过大小或页数限制，请缩小日期/产品范围")
+            for page in reader.pages:
+                writer.add_page(page)
+    output = BytesIO()
+    writer.write(output)
+    safe_keyword = re.sub(r"[^A-Za-z0-9_-]+", "-", keyword).strip("-")[:40] or "product"
+    return output.getvalue(), f"4px-product-labels-{day.isoformat()}-{safe_keyword}.pdf"
 
 
 def build_ready_labels_pdf(raw_shop_id, *, download_pdf=_download_pdf, label_fetch=None):

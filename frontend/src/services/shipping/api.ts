@@ -122,6 +122,12 @@ export async function downloadReadyLabelsPdf(shopId: number) {
   });
 }
 
+export async function downloadProductLabelsPdf(shopId: number, date: string, product: string) {
+  return request<Blob>('/api/shipping/4px/product-labels/pdf', {
+    method: 'GET', params: { shop_id: shopId, date, product }, responseType: 'blob', timeout: 600000,
+  });
+}
+
 export async function scanShippingLabel(shopId: number, labelNumber: string) {
   return request<{
     success: boolean;
