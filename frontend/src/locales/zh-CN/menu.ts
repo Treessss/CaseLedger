@@ -24,6 +24,7 @@ export default {
   'menu.purchases': '采购管理',
   'menu.inventory': '库存管理',
   'menu.shipping': '发货中心',
+  'menu.labelDownload': '面单分类下载',
   'menu.declarationCheck': '4PX 预申报',
   'menu.packingCheck': '装箱核对',
   'menu.shippingOutbound': '扫码出库',

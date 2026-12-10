@@ -52,10 +52,10 @@ def list_fourpx_product_categories():
 
 @bp.route("/shipping/4px/categories/pdf", methods=["GET"])
 def download_fourpx_product_categories():
-    content, filename = shipping_batch_pdf_service.build_categories_zip(
+    content, filename = shipping_batch_pdf_service.build_categories_pdf(
         request.args.get("shop_id"), request.args.get("date"),
     )
-    return send_file(BytesIO(content), mimetype="application/zip", as_attachment=True, download_name=filename)
+    return send_file(BytesIO(content), mimetype="application/pdf", as_attachment=True, download_name=filename)
 
 
 @bp.route("/shipping/4px/product-labels/pdf", methods=["GET"])

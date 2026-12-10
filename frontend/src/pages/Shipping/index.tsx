@@ -7,7 +7,7 @@ import type { InputRef } from 'antd';
 import React, { useEffect, useRef, useState } from 'react';
 import { bindAfterSaleFourPx, fetchAfterSaleLabel, previewAfterSaleFourPx, previewCfShopify, writebackCfShopify, type CfFourPxRow, type CfShopifyPreview } from '@/services/afterSales';
 import type { ReadyAfterSale } from '@/services/shipping';
-import { batchBindFourPxPredeclared, bindFourPxPredeclared, downloadFourPxProductCategoriesZip, downloadReadyLabelsPdf, listFourPxProductCategories, listReadyOrders, previewFourPxPredeclared, scanShippingLabel, type FourPxBatchOrderResult, type FourPxPreview, type FourPxPreviewRow, type FourPxProductCategory, type ReadyOrder, type ReadySummary } from '@/services/shipping';
+import { batchBindFourPxPredeclared, bindFourPxPredeclared, downloadReadyLabelsPdf, listReadyOrders, previewFourPxPredeclared, scanShippingLabel, type FourPxBatchOrderResult, type FourPxPreview, type FourPxPreviewRow, type ReadyOrder, type ReadySummary } from '@/services/shipping';
 import { writebackShopifyTracking } from '@/services/orders';
 import { runConcurrentBatches } from '@/utils/concurrentBatches';
 import { getErrorMessage } from '@/utils/error';
@@ -39,10 +39,6 @@ const Shipping: React.FC = () => {
   const [scanNumber, setScanNumber] = useState('');
   const [scanning, setScanning] = useState(false);
   const [downloadingLabels, setDownloadingLabels] = useState(false);
-  const [categoryDate, setCategoryDate] = useState<string>();
-  const [categories, setCategories] = useState<FourPxProductCategory[]>([]);
-  const [categoryLoading, setCategoryLoading] = useState(false);
-  const [categoryDownloading, setCategoryDownloading] = useState(false);
   const [previewDate, setPreviewDate] = useState<string>();
   const [previewLoading, setPreviewLoading] = useState(false);
   const [bindingTracking, setBindingTracking] = useState<string>();
@@ -73,45 +69,6 @@ const Shipping: React.FC = () => {
   const [summary, setSummary] = useState<ReadySummary>({
     ready_orders: 0, awaiting_labels: 0, ready_to_scan: 0, partially_scanned: 0, after_sale_ready: 0,
   });
-
-  const loadCategories = async () => {
-    if (!shopId || !categoryDate || categoryLoading) {
-      message.warning('请先选择 4PX 预申报日期');
-      return;
-    }
-    setCategoryLoading(true);
-    try {
-      const response = await listFourPxProductCategories(shopId, categoryDate);
-      setCategories(response.data.categories);
-      message.success(`共 ${response.data.total_labels} 张面单，分为 ${response.data.categories.length} 个产品分类`);
-    } catch (error) {
-      message.error(getErrorMessage(error, '查询 4PX 产品分类失败'), 8);
-    } finally { setCategoryLoading(false); }
-  };
-
-  const downloadCategories = async () => {
-    if (!shopId || !categoryDate || categoryDownloading) return;
-    setCategoryDownloading(true);
-    try {
-      const content = await downloadFourPxProductCategoriesZip(shopId, categoryDate);
-      const url = URL.createObjectURL(content);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `4px-labels-${categoryDate}-by-product.zip`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      message.success('已下载按产品分类的面单压缩包，每个产品一个 PDF');
-    } catch (error) {
-      let detail = getErrorMessage(error, '下载分类面单失败，请核对日期');
-      const body = (error as { response?: { data?: unknown } })?.response?.data;
-      if (body instanceof Blob) {
-        try { detail = (JSON.parse(await body.text()) as { message?: string }).message || detail; } catch { /* use fallback */ }
-      }
-      message.error(detail, 8);
-    } finally { setCategoryDownloading(false); }
-  };
 
   const scan = async () => {
     if (!shopId || !scanNumber.trim() || scanning) return;
@@ -506,32 +463,6 @@ const Shipping: React.FC = () => {
         </Space.Compact>
         <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
           多包裹须全部扫齐才完成出库。
-        </Typography.Paragraph>
-      </Card>
-      <Card title="4PX 预申报按产品分类下载" style={{ marginBottom: 16 }}>
-        <Space wrap>
-          <DatePicker onChange={(_, dateString) => {
-            setCategoryDate(typeof dateString === 'string' ? dateString : undefined);
-            setCategories([]);
-          }} />
-          <Button loading={categoryLoading} disabled={!categoryDate || categoryLoading} onClick={() => void loadCategories()}>
-            查询产品分类
-          </Button>
-          <Button type="primary" loading={categoryDownloading} disabled={!categoryDate || !categories.length || categoryDownloading}
-            onClick={() => void downloadCategories()}>
-            下载全部类别面单 ZIP
-          </Button>
-        </Space>
-        {!!categories.length && <Table<FourPxProductCategory> rowKey="category" size="small" style={{ marginTop: 12 }}
-          dataSource={categories} pagination={false} scroll={{ x: 700 }}
-          columns={[
-            { title: '产品分类', dataIndex: 'category' },
-            { title: '订单数', dataIndex: 'order_count', width: 100 },
-            { title: '面单数', dataIndex: 'label_count', width: 100 },
-            { title: '订单号', dataIndex: 'order_numbers', render: (values: string[]) => values.join('、') },
-          ]} />}
-        <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
-          按北京时间读取所选日期的全部 4PX 预申报面单，按订单商品自动分类：一个订单包含多个商品时，取数量最多的产品；数量相同按商品标题稳定选择。每张面单只归入一个分类，不会重复下载。压缩包内每个分类一个 PDF。
         </Typography.Paragraph>
       </Card>
       <Card title="4PX 预申报对单预览" style={{ marginBottom: 16 }}>

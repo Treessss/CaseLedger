@@ -137,7 +137,7 @@ export async function listFourPxProductCategories(shopId: number, date: string) 
   );
 }
 
-export async function downloadFourPxProductCategoriesZip(shopId: number, date: string) {
+export async function downloadFourPxProductCategoriesPdf(shopId: number, date: string) {
   return request<Blob>('/api/shipping/4px/categories/pdf', {
     method: 'GET', params: { shop_id: shopId, date }, responseType: 'blob', timeout: 600000,
   });

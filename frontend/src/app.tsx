@@ -55,7 +55,7 @@ const MENU_GROUPS = [
     label: '仓储作业',
     icon: <InboxOutlined />,
     // 按现场顺序排：先补货、再看库存，然后预申报检查 → 拣货核对 → 扫码出库，最后是对单/回填
-    paths: ['/products', '/purchases', '/inventory', '/declaration-check', '/packing-check', '/shipping-outbound', '/shipping', '/logistics'],
+    paths: ['/products', '/purchases', '/inventory', '/declaration-check', '/packing-check', '/shipping-outbound', '/shipping', '/label-download', '/logistics'],
   },
   {
     key: 'group-finance',

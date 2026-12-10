@@ -65,6 +65,13 @@ export default [
     component: './Logistics',
   },
   {
+    path: '/label-download',
+    name: 'labelDownload',
+    icon: 'filePdf',
+    access: 'fulfillment',
+    component: './LabelDownload',
+  },
+  {
     path: '/shipping',
     name: 'shipping',
     icon: 'barcode',

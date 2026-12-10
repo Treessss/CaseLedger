@@ -14,7 +14,7 @@ from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PdfReadError
 
 from app import db
-from app.models import AfterSale, Order, ShippingParcel, Shop
+from app.models import AfterSale, Order, ProductNaming, ProductTranslation, ShippingParcel, Shop
 from app.models.shop import ShopCredentialError
 from app.services.fourpx_client import FourPxClient, FourPxError
 from app.services.fourpx_label_service import _trusted_pdf_url, fetch_label_data, get_parcel_label
@@ -264,6 +264,17 @@ def _predeclared_category_plan(shop_id, raw_day):
     by_ref = defaultdict(list)
     for order in orders:
         by_ref[str(order.order_number or "").lstrip("#")].append(order)
+    name_by_pid = {}
+    name_by_title = {}
+    for row in ProductNaming.query.filter_by(shop_id=shop_id).all():
+        if row.chinese_name:
+            name_by_pid[row.shopify_product_id] = row.chinese_name
+            for title in set(row.aliases or []) | {row.current_title}:
+                if title:
+                    name_by_title[title] = row.chinese_name
+    for row in ProductTranslation.query.filter_by(shop_id=shop_id).all():
+        if row.chinese_name:
+            name_by_title.setdefault(row.original_title, row.chinese_name)
     jobs = {}
     for entry in raw_rows:
         info = entry.get("consignment_info") if isinstance(entry, dict) else None
@@ -273,6 +284,9 @@ def _predeclared_category_plan(shop_id, raw_day):
         if not tracking or tracking in jobs:
             continue
         ref = str(info.get("ref_no") or "").strip().lstrip("#")
+        if ref.upper().startswith("CF"):
+            # CF after-sale labels are intentionally excluded from picking labels.
+            continue
         matches = by_ref.get(ref, [])
         if len(matches) != 1:
             category = "未匹配本地订单" if not matches else "多个本地订单匹配"
@@ -281,17 +295,23 @@ def _predeclared_category_plan(shop_id, raw_day):
             order = matches[0]
             order_number = order.order_number
             totals = defaultdict(int)
+            chosen_items = {}
             for item in order.items:
                 quantity = max(int(item.quantity or 0), 0)
                 if quantity > 0:
-                    totals[str(item.title or "").strip() or "未命名商品"] += quantity
+                    title = str(item.title or "").strip() or "未命名商品"
+                    totals[title] += quantity
+                    chosen_items.setdefault(title, item)
             if not totals:
                 category = "订单无商品明细"
             else:
                 max_quantity = max(totals.values())
                 # Stable tie-break: same order always lands in the same category.
-                category = sorted(title for title, quantity in totals.items()
-                                  if quantity == max_quantity)[0]
+                raw_title = sorted(title for title, quantity in totals.items()
+                                   if quantity == max_quantity)[0]
+                item = chosen_items.get(raw_title)
+                category = (name_by_pid.get(getattr(item, "shopify_product_id", None))
+                            or name_by_title.get(raw_title) or raw_title)
         jobs[tracking] = {"tracking": tracking, "category": category,
                           "order_number": order_number, "ref": ref}
     groups = defaultdict(list)
@@ -317,6 +337,93 @@ def list_predeclared_categories(raw_shop_id, raw_day):
     return {"date": plan["date"], "shop_id": plan["shop_id"],
             "total_labels": sum(row["label_count"] for row in categories),
             "categories": categories}
+
+
+def _category_separator_page(title):
+    """One A4 separator page with the (Chinese when available) product name."""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.pdfgen import canvas
+
+    try:
+        pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    except Exception:  # noqa: BLE001 - reportlab may already have registered it
+        pass
+    buffer = BytesIO()
+    page = canvas.Canvas(buffer, pagesize=A4)
+    width, height = A4
+    page.setFont("STSong-Light", 26)
+    text = str(title or "未命名产品")[:100]
+    page.drawCentredString(width / 2, height / 2 + 20, text)
+    page.setFont("STSong-Light", 11)
+    page.drawCentredString(width / 2, height / 2 - 25, "4PX 面单分类")
+    page.showPage()
+    page.save()
+    return PdfReader(BytesIO(buffer.getvalue()), strict=False).pages[0]
+
+
+def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf):
+    """One merged PDF: [category title page + labels] for every category.
+
+    Small categories (<= 5 orders) are placed last. All labels for a day are
+    fetched once and each tracking number belongs to exactly one category.
+    """
+    plan = _predeclared_category_plan(int(raw_shop_id), raw_day)
+    shop = db.session.get(Shop, plan["shop_id"])
+    if shop is None:
+        raise ValidationError("店铺不存在")
+    try:
+        credentials = shop.get_fourpx_credentials()
+    except ShopCredentialError as exc:
+        raise ValidationError(str(exc)) from exc
+
+    def category_order(item):
+        category, jobs = item
+        order_count = len({job["order_number"] for job in jobs if job["order_number"]})
+        return (order_count <= 5, -len(jobs), str(category).casefold())
+
+    ordered_groups = sorted(plan["groups"].items(), key=category_order)
+    jobs = [job for _, items in ordered_groups for job in items]
+    if not jobs:
+        raise ValidationError("该日期没有可下载的 4PX 预申报面单")
+
+    def fetch(job):
+        label = fetch_label_data(credentials[0], credentials[1], shop.fourpx_environment, job["tracking"])
+        return job, label, download_pdf(label["pdf_url"])
+
+    fetched = {}
+    # Label I/O is independent; keep the concurrency bounded to avoid hitting
+    # carrier rate limits while still making the full-day batch fast.
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        futures = [pool.submit(fetch, job) for job in jobs]
+        for future in futures:
+            try:
+                job, label, content = future.result()
+            except (ApiError, FourPxError, PdfReadError, ValueError, TypeError) as exc:
+                raise ValidationError(f"4PX 面单下载失败：{exc}") from exc
+            fetched[job["tracking"]] = (label, content)
+
+    writer = PdfWriter()
+    total_pages = 0
+    for category, items in ordered_groups:
+        writer.add_page(_category_separator_page(category))
+        total_pages += 1
+        for job in items:
+            _, content = fetched[job["tracking"]]
+            reader = PdfReader(BytesIO(content), strict=False)
+            if reader.is_encrypted or not reader.pages:
+                raise ValidationError("4PX 面单为空或已加密")
+            if len(reader.pages) > 10:
+                raise ValidationError(f"订单 {job['tracking']} 的面单页数异常")
+            for page in reader.pages:
+                writer.add_page(page)
+                total_pages += 1
+            if total_pages > MAX_BATCH_PAGES:
+                raise ValidationError("面单总页数超过 1000 页，请缩小日期范围")
+    output = BytesIO()
+    writer.write(output)
+    return output.getvalue(), f"4px-labels-{plan['date']}-by-product.pdf"
 
 
 def build_categories_zip(raw_shop_id, raw_day, *, download_pdf=_download_pdf):
