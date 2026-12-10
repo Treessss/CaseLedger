@@ -357,9 +357,8 @@ def list_predeclared_categories(raw_shop_id, raw_day):
             "categories": categories}
 
 
-def _category_separator_page(title):
-    """One A4 separator page with the (Chinese when available) product name."""
-    from reportlab.lib.pagesizes import A4
+def _category_separator_page(title, page_size=None):
+    """One product-name page with the same physical size as the label pages."""
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.cidfonts import UnicodeCIDFont
     from reportlab.pdfgen import canvas
@@ -368,14 +367,16 @@ def _category_separator_page(title):
         pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
     except Exception:  # noqa: BLE001 - reportlab may already have registered it
         pass
+    width, height = page_size or (595.28, 841.89)
+    # Keep the separator text proportionate on both A4 and small shipping labels.
+    title_size = max(11, min(26, float(width) * 0.07))
     buffer = BytesIO()
-    page = canvas.Canvas(buffer, pagesize=A4)
-    width, height = A4
-    page.setFont("STSong-Light", 26)
+    page = canvas.Canvas(buffer, pagesize=(float(width), float(height)))
     text = str(title or "未命名产品")[:100]
-    page.drawCentredString(width / 2, height / 2 + 20, text)
-    page.setFont("STSong-Light", 11)
-    page.drawCentredString(width / 2, height / 2 - 25, "4PX 面单分类")
+    page.setFont("STSong-Light", title_size)
+    page.drawCentredString(float(width) / 2, float(height) / 2 + title_size * 0.8, text)
+    page.setFont("STSong-Light", max(7, title_size * 0.45))
+    page.drawCentredString(float(width) / 2, float(height) / 2 - title_size * 1.2, "4PX 面单分类")
     page.showPage()
     page.save()
     return PdfReader(BytesIO(buffer.getvalue()), strict=False).pages[0]
@@ -422,7 +423,12 @@ def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf, pr
     writer = PdfWriter()
     total_pages = 0
     for category, items in ordered_groups:
-        writer.add_page(_category_separator_page(category))
+        first_pages = fetched.get(items[0]["tracking"]) if items else None
+        page_size = None
+        if first_pages:
+            box = first_pages[0].mediabox
+            page_size = (float(box.width), float(box.height))
+        writer.add_page(_category_separator_page(category, page_size))
         total_pages += 1
         for job in items:
             label_pages = fetched.get(job["tracking"])
