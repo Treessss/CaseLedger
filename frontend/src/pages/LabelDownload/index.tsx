@@ -120,7 +120,7 @@ const LabelDownload: React.FC = () => {
         <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
           读取所选北京时间日期的全部 4PX 预申报面单。一个订单有多个商品时取数量最多的产品；每张面单只归入一个分类。
           分类名优先使用系统中配置的中文产品名；同一产品会先插入一张名称页，再放该产品的面单。
-          只出 5 单及以下的分类排在最后。CF 售后补发面单不参与。
+          订单数 ≤5 的产品合并为“其他”，排在最后，不再单独插入产品名称页。CF 售后补发面单不参与。
         </Typography.Paragraph>
       </Card>
       {!!categories.length && <Card style={{ marginTop: 16 }}>

@@ -337,8 +337,26 @@ def _predeclared_category_plan(shop_id, raw_day):
         groups[job["category"]].append(job)
     for category_items in groups.values():
         category_items.sort(key=lambda row: _order_number_sort_key(row["order_number"] or row["ref"]))
-    return {"date": day.isoformat(), "shop_id": shop_id,
-            "groups": dict(sorted(groups.items(), key=lambda item: (-len(item[1]), item[0].casefold())))}
+
+    # Products with <= 5 orders are not given individual name pages. Merge them
+    # into one trailing "其他" section so the picking PDF stays compact.
+    large_groups = {}
+    other_jobs = []
+    for category, category_items in groups.items():
+        order_count = len({row["order_number"] for row in category_items if row["order_number"]})
+        if order_count <= 5:
+            other_jobs.extend(category_items)
+        else:
+            large_groups[category] = category_items
+    if other_jobs:
+        large_groups["其他"] = sorted(
+            other_jobs, key=lambda row: _order_number_sort_key(row["order_number"] or row["ref"]),
+        )
+    ordered_groups = dict(sorted(
+        large_groups.items(),
+        key=lambda item: (item[0] == "其他", -len(item[1]), item[0].casefold()),
+    ))
+    return {"date": day.isoformat(), "shop_id": shop_id, "groups": ordered_groups}
 
 
 def list_predeclared_categories(raw_shop_id, raw_day):
@@ -401,8 +419,7 @@ def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf, pr
 
     def category_order(item):
         category, jobs = item
-        order_count = len({job["order_number"] for job in jobs if job["order_number"]})
-        return (order_count <= 5, -len(jobs), str(category).casefold())
+        return (category == "其他", -len(jobs), str(category).casefold())
 
     ordered_groups = sorted(plan["groups"].items(), key=category_order)
     jobs = [job for _, items in ordered_groups for job in items]
