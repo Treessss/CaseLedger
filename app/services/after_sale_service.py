@@ -533,8 +533,12 @@ def preview_fourpx(payload, *, client_factory=FourPxClient):
     shop = db.session.get(Shop, shop_id)
     try:
         app_key, app_secret = shop.get_fourpx_credentials()
-        data = client_factory(app_key, app_secret, environment=shop.fourpx_environment).get_predeclared_created_between(
-            int(start.timestamp() * 1000), int(end.timestamp() * 1000))
+        from app.services.fourpx_preview_service import _fetch_predeclared
+
+        data = _fetch_predeclared(
+            client_factory(app_key, app_secret, environment=shop.fourpx_environment),
+            start, end, day,
+        )
     except (ShopCredentialError, FourPxError) as exc:
         raise ValidationError(str(exc)) from exc
     if isinstance(data, str):
