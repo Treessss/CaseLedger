@@ -2,6 +2,7 @@
 
 import json
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -56,7 +57,7 @@ def _fetch_predeclared_window(client, start, end):
 
 def _fetch_predeclared(client, start, end, day):
     """Use the full-day call when safe, but chunk today's / failing ranges."""
-    if day == datetime.now(BEIJING).date():
+    if day >= datetime.now(BEIJING).date() - timedelta(days=1):
         windows = []
         cursor = start
         while cursor < end:
@@ -73,10 +74,14 @@ def _fetch_predeclared(client, start, end, day):
                        (start + timedelta(hours=6), start + timedelta(hours=12)),
                        (start + timedelta(hours=12), start + timedelta(hours=18)),
                        (start + timedelta(hours=18), end)]
-    rows = []
-    for window_start, window_end in windows:
-        if window_start < window_end:
-            rows.extend(_fetch_predeclared_window(client, window_start, window_end))
+    # The four 6-hour windows are independent; running them in parallel removes
+    # the serial 4PX latency that made a date query take 40+ seconds.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        window_rows = list(pool.map(
+            lambda window: _fetch_predeclared_window(client, window[0], window[1]),
+            [window for window in windows if window[0] < window[1]],
+        ))
+    rows = [row for chunk in window_rows for row in chunk]
     # Window boundaries can theoretically overlap after retries; keep the first
     # occurrence of each 4PX pair so the preview does not report a false duplicate.
     seen = set()

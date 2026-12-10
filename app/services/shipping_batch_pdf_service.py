@@ -464,17 +464,24 @@ def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf, progr
             raise ValidationError("4PX 面单为空或已加密")
         return [*reader.pages]
 
+    batch_tasks = []
+    single_jobs = []
     for code, group in by_code.items():
         if not code:
-            for job in group:
-                pages[job["tracking"]] = single(job)
-                done += 1
-                report()
+            single_jobs.extend(group)
             continue
         for offset in range(0, len(group), 30):
-            chunk = group[offset:offset + 30]
+            batch_tasks.append((code, group[offset:offset + 30]))
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = {
+            pool.submit(_batch_pdf, chunk, code, credentials, environment,
+                        download_pdf, False): (code, chunk)
+            for code, chunk in batch_tasks
+        }
+        for future, (code, chunk) in futures.items():
             try:
-                content = _batch_pdf(chunk, code, credentials, environment, download_pdf, validate_barcode=False)
+                content = future.result()
                 reader = PdfReader(BytesIO(content), strict=False)
                 if reader.is_encrypted or len(reader.pages) != len(chunk):
                     raise ValidationError("4PX 批量面单页数不符")
@@ -483,10 +490,17 @@ def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf, progr
                     done += 1
                     report()
             except (ApiError, FourPxError, PdfReadError, ValueError, TypeError, ValidationError):
+                # Bulk endpoint unavailable for this product: fall back only
+                # for this chunk, while other chunks keep running in parallel.
                 for job in chunk:
                     pages[job["tracking"]] = single(job)
                     done += 1
                     report()
+
+    for job in single_jobs:
+        pages[job["tracking"]] = single(job)
+        done += 1
+        report()
     return pages
 
 
