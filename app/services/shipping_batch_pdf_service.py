@@ -313,7 +313,9 @@ def _predeclared_category_plan(shop_id, raw_day):
                 category = (name_by_pid.get(getattr(item, "shopify_product_id", None))
                             or name_by_title.get(raw_title) or raw_title)
         jobs[tracking] = {"tracking": tracking, "category": category,
-                          "order_number": order_number, "ref": ref}
+                          "order_number": order_number, "ref": ref,
+                          "product_code": str(info.get("logistics_product_code") or "").strip(),
+                          "barcode": str(info.get("logistics_channel_no") or "").strip() or tracking}
     groups = defaultdict(list)
     for job in jobs.values():
         groups[job["category"]].append(job)
@@ -388,21 +390,12 @@ def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf):
     if not jobs:
         raise ValidationError("该日期没有可下载的 4PX 预申报面单")
 
-    def fetch(job):
-        label = fetch_label_data(credentials[0], credentials[1], shop.fourpx_environment, job["tracking"])
-        return job, label, download_pdf(label["pdf_url"])
-
-    fetched = {}
-    # Label I/O is independent; keep the concurrency bounded to avoid hitting
-    # carrier rate limits while still making the full-day batch fast.
-    with ThreadPoolExecutor(max_workers=12) as pool:
-        futures = [pool.submit(fetch, job) for job in jobs]
-        for future in futures:
-            try:
-                job, label, content = future.result()
-            except (ApiError, FourPxError, PdfReadError, ValueError, TypeError) as exc:
-                raise ValidationError(f"4PX 面单下载失败：{exc}") from exc
-            fetched[job["tracking"]] = (label, content)
+    try:
+        fetched = _fetch_predeclared_pages(
+            jobs, credentials, shop.fourpx_environment, download_pdf,
+        )
+    except (ApiError, FourPxError, PdfReadError, ValueError, TypeError) as exc:
+        raise ValidationError(f"4PX 面单下载失败：{exc}") from exc
 
     writer = PdfWriter()
     total_pages = 0
@@ -410,13 +403,10 @@ def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf):
         writer.add_page(_category_separator_page(category))
         total_pages += 1
         for job in items:
-            _, content = fetched[job["tracking"]]
-            reader = PdfReader(BytesIO(content), strict=False)
-            if reader.is_encrypted or not reader.pages:
-                raise ValidationError("4PX 面单为空或已加密")
-            if len(reader.pages) > 10:
-                raise ValidationError(f"订单 {job['tracking']} 的面单页数异常")
-            for page in reader.pages:
+            label_pages = fetched.get(job["tracking"])
+            if not label_pages:
+                raise ValidationError(f"4PX 面单缺失：{job['tracking']}")
+            for page in label_pages:
                 writer.add_page(page)
                 total_pages += 1
             if total_pages > MAX_BATCH_PAGES:
@@ -424,6 +414,43 @@ def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf):
     output = BytesIO()
     writer.write(output)
     return output.getvalue(), f"4px-labels-{plan['date']}-by-product.pdf"
+
+
+def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf):
+    """Fetch label pages, using 4PX's 30-label batch API where possible."""
+    pages = {}
+    by_code = defaultdict(list)
+    for job in jobs:
+        if job.get("product_code"):
+            by_code[job["product_code"]].append(job)
+        else:
+            by_code[""].append(job)
+
+    def single(job):
+        content, _barcode = _single_pdf(job, credentials, environment, download_pdf)
+        reader = PdfReader(BytesIO(content), strict=False)
+        if reader.is_encrypted or not reader.pages:
+            raise ValidationError("4PX 面单为空或已加密")
+        return [*reader.pages]
+
+    for code, group in by_code.items():
+        if not code:
+            for job in group:
+                pages[job["tracking"]] = single(job)
+            continue
+        for offset in range(0, len(group), 30):
+            chunk = group[offset:offset + 30]
+            try:
+                content = _batch_pdf(chunk, code, credentials, environment, download_pdf)
+                reader = PdfReader(BytesIO(content), strict=False)
+                if reader.is_encrypted or len(reader.pages) != len(chunk):
+                    raise ValidationError("4PX 批量面单页数不符")
+                for job, page in zip(chunk, reader.pages):
+                    pages[job["tracking"]] = [page]
+            except (ApiError, FourPxError, PdfReadError, ValueError, TypeError, ValidationError):
+                for job in chunk:
+                    pages[job["tracking"]] = single(job)
+    return pages
 
 
 def build_categories_zip(raw_shop_id, raw_day, *, download_pdf=_download_pdf):
