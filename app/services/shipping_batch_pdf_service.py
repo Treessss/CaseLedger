@@ -235,6 +235,25 @@ def _get_cached_plan(shop_id, raw_day):
     return plan
 
 
+def _category_line_sort_key(job):
+    """Single-item orders first, then group Pro / Pro Max, newest model first."""
+    return (0 if job.get("single_item") else 1, *job.get("model_sort", (2, 0, 0, "")))
+
+
+def _phone_model_sort(variant_title, title):
+    from app.services.purchase_service import MODEL_TIER, PHONE_MODEL_RE
+
+    raw = " / ".join(part for part in (variant_title, title) if part)
+    match = PHONE_MODEL_RE.search(raw)
+    if not match:
+        return (2, 0, 0, (variant_title or title or "").casefold())
+    generation = int(match.group(1) or match.group(3) or 0)
+    tier = re.sub(r"\s+", " ", (match.group(2) or match.group(4) or "").lower()).strip()
+    # Keep 17/18 Pro together, then 17/18 Pro Max together, then other models.
+    group = 0 if tier == "pro" else 1 if tier == "pro max" else 2
+    return (group, -generation, -MODEL_TIER.get(tier, 1), (variant_title or title or "").casefold())
+
+
 def _predeclared_category_plan(shop_id, raw_day):
     """Assign every 4PX predeclared tracking number to exactly one product category.
 
@@ -304,20 +323,23 @@ def _predeclared_category_plan(shop_id, raw_day):
             # CF after-sale labels are intentionally excluded from picking labels.
             continue
         matches = by_ref.get(ref, [])
+        single_item = False
+        model_sort = (2, 0, 0, "")
         if len(matches) != 1:
             category = "未匹配本地订单" if not matches else "多个本地订单匹配"
             order_number = None
         else:
             order = matches[0]
             order_number = order.order_number
+            positive_items = [item for item in order.items if int(item.quantity or 0) > 0]
             totals = defaultdict(int)
             chosen_items = {}
-            for item in order.items:
-                quantity = max(int(item.quantity or 0), 0)
-                if quantity > 0:
-                    title = str(item.title or "").strip() or "未命名商品"
-                    totals[title] += quantity
-                    chosen_items.setdefault(title, item)
+            for item in positive_items:
+                title = str(item.title or "").strip() or "未命名商品"
+                totals[title] += max(int(item.quantity or 0), 0)
+                chosen_items.setdefault(title, item)
+            single_item = len(positive_items) == 1
+            model_sort = (2, 0, 0, "")
             if not totals:
                 category = "订单无商品明细"
             else:
@@ -328,15 +350,21 @@ def _predeclared_category_plan(shop_id, raw_day):
                 item = chosen_items.get(raw_title)
                 category = (name_by_pid.get(getattr(item, "shopify_product_id", None))
                             or name_by_title.get(raw_title) or raw_title)
+                model_sort = _phone_model_sort(getattr(item, "variant_title", ""), getattr(item, "title", ""))
         jobs[tracking] = {"tracking": tracking, "category": category,
                           "order_number": order_number, "ref": ref,
+                          "single_item": single_item,
+                          "model_sort": model_sort,
                           "product_code": str(info.get("logistics_product_code") or "").strip(),
                           "barcode": str(info.get("logistics_channel_no") or "").strip() or tracking}
     groups = defaultdict(list)
     for job in jobs.values():
         groups[job["category"]].append(job)
     for category_items in groups.values():
-        category_items.sort(key=lambda row: _order_number_sort_key(row["order_number"] or row["ref"]))
+        category_items.sort(key=lambda row: (
+            _category_line_sort_key(row),
+            _order_number_sort_key(row["order_number"] or row["ref"]),
+        ))
 
     # Products with <= 5 orders are not given individual name pages. Merge them
     # into one trailing "其他" section so the picking PDF stays compact.
@@ -350,7 +378,9 @@ def _predeclared_category_plan(shop_id, raw_day):
             large_groups[category] = category_items
     if other_jobs:
         large_groups["其他"] = sorted(
-            other_jobs, key=lambda row: _order_number_sort_key(row["order_number"] or row["ref"]),
+            other_jobs,
+            key=lambda row: (_category_line_sort_key(row),
+                             _order_number_sort_key(row["order_number"] or row["ref"])),
         )
     ordered_groups = dict(sorted(
         large_groups.items(),
