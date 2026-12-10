@@ -249,9 +249,10 @@ def _phone_model_sort(variant_title, title):
         return (2, 0, 0, (variant_title or title or "").casefold())
     generation = int(match.group(1) or match.group(3) or 0)
     tier = re.sub(r"\s+", " ", (match.group(2) or match.group(4) or "").lower()).strip()
-    # Keep 17/18 Pro together, then 17/18 Pro Max together, then other models.
+    # Group by phone generation first (18 Pro + 18 Pro Max together, then 17,
+    # then 16...), and only then by model tier within that generation.
     group = 0 if tier == "pro" else 1 if tier == "pro max" else 2
-    return (group, -generation, -MODEL_TIER.get(tier, 1), (variant_title or title or "").casefold())
+    return (-generation, group, -MODEL_TIER.get(tier, 1), (variant_title or title or "").casefold())
 
 
 def _predeclared_category_plan(shop_id, raw_day):
