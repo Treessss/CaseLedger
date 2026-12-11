@@ -241,18 +241,20 @@ def _category_line_sort_key(job):
 
 
 def _phone_model_sort(variant_title, title):
-    from app.services.purchase_service import MODEL_TIER, PHONE_MODEL_RE
+    from app.services.purchase_service import MODEL_TIER, PHONE_MODEL_RE, _color_name
 
     raw = " / ".join(part for part in (variant_title, title) if part)
+    # Color is the third ordering priority, after single/multi and model.
+    color = _color_name(variant_title or title or "").casefold()
     match = PHONE_MODEL_RE.search(raw)
     if not match:
-        return (2, 0, 0, (variant_title or title or "").casefold())
+        return (2, 0, 0, color, (variant_title or title or "").casefold())
     generation = int(match.group(1) or match.group(3) or 0)
     tier = re.sub(r"\s+", " ", (match.group(2) or match.group(4) or "").lower()).strip()
     # Group by phone generation first (18 Pro + 18 Pro Max together, then 17,
-    # then 16...), and only then by model tier within that generation.
+    # then 16...), then model tier, then color within that model.
     group = 0 if tier == "pro" else 1 if tier == "pro max" else 2
-    return (-generation, group, -MODEL_TIER.get(tier, 1), (variant_title or title or "").casefold())
+    return (-generation, group, -MODEL_TIER.get(tier, 1), color, (variant_title or title or "").casefold())
 
 
 def _predeclared_category_plan(shop_id, raw_day):
