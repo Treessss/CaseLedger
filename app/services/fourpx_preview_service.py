@@ -57,7 +57,18 @@ def _fetch_predeclared_window(client, start, end):
 
 def _fetch_predeclared(client, start, end, day):
     """Use the full-day call when safe, but chunk today's / failing ranges."""
-    if day >= datetime.now(BEIJING).date() - timedelta(days=1):
+    today = datetime.now(BEIJING).date()
+    if day == today:
+        # Only query fully completed 3-hour blocks. 4PX rejects the still-open
+        # current block on the current date (the 18:00–21:00 window produced
+        # repeated "请求超时或异常" errors), so leave it for the next refresh.
+        now = datetime.now(UTC)
+        completed_seconds = max(0, int((now - start).total_seconds()))
+        complete_end = start + timedelta(hours=3 * (completed_seconds // (3 * 3600)))
+        end = min(end, complete_end)
+        if end <= start:
+            return []
+    if day >= today - timedelta(days=1):
         windows = []
         cursor = start
         while cursor < end:
