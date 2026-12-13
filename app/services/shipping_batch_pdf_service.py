@@ -325,6 +325,10 @@ def _predeclared_category_plan(shop_id, raw_day):
         if ref.upper().startswith("CF"):
             # CF after-sale labels are intentionally excluded from picking labels.
             continue
+        # 4PX status E is an error/void record whose label API cannot return a
+        # printable label; including it would abort the entire PDF.
+        if str(info.get("consignment_status") or "").upper() not in ("P", "V", "H", "C", "F"):
+            continue
         matches = by_ref.get(ref, [])
         single_item = False
         model_sort = (2, 0, 0, "")
