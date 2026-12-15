@@ -224,6 +224,40 @@ def save_shipping_label(order_id, payload, source="manual"):
     return _summary(order)
 
 
+def replace_failed_shipping_label(order_id, payload):
+    """Overwrite a 4PX label whose carrier-number/label generation failed.
+
+    The original parcel may already be scanned locally, so stock and the
+    outbound event are deliberately preserved. Only the label number is
+    replaced; Shopify writeback is a separate explicit step.
+    """
+    order = _order_for_update(order_id)
+    number = _label_number(payload)
+    if order.warehouse_status != "shipped":
+        raise ValidationError("只有已出库订单的换号失败单号可以覆盖")
+    if order.expected_parcel_count != 1:
+        raise ValidationError("仅支持单包裹订单覆盖换号失败单号")
+    parcels = ShippingParcel.query.filter_by(order_id=order.id).order_by(ShippingParcel.id).all()
+    if len(parcels) != 1:
+        raise ValidationError("当前订单不是单包裹记录，不能自动覆盖")
+    parcel = parcels[0]
+    if parcel.label_barcode:
+        raise ValidationError("旧面单已有实体条码，不能当作换号失败单号覆盖")
+    if normalize_label_code(parcel.label_number) == number:
+        return _summary(order)
+    _check_label_unique(order, number, parcel.id)
+    old_number = parcel.label_number
+    parcel.label_number = number
+    parcel.label_barcode = None
+    parcel.source = "4px"
+    order.shipping_label_number = number
+    order.shipping_label_source = "4px"
+    record_outbound_event(order, action="tracking_replace", code=number, parcel=parcel,
+                          reason=f"覆盖换号失败单号:{old_number} -> {number}")
+    _commit_labels()
+    return _summary(order)
+
+
 def delete_shipping_parcel(order_id, parcel_id):
     order = _order_for_update(order_id)
     if order.warehouse_status != "pending":

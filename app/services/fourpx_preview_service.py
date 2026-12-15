@@ -1,7 +1,7 @@
 """4PX predeclaration reconciliation and explicitly confirmed parcel binding."""
 
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -158,9 +158,13 @@ def preview_predeclared(payload, *, client_factory=FourPxClient, selected_pairs=
     ).all()} if tracking_numbers else {}
     ref_counts = Counter(refs)
     order_ids = [order.id for matches in by_number.values() for order in matches]
-    parcel_counts = Counter(parcel.order_id for parcel in ShippingParcel.query.filter(
+    local_parcels = ShippingParcel.query.filter(
         ShippingParcel.order_id.in_(order_ids)
-    ).all()) if order_ids else Counter()
+    ).all() if order_ids else []
+    parcel_counts = Counter(parcel.order_id for parcel in local_parcels)
+    parcels_by_order = defaultdict(list)
+    for parcel in local_parcels:
+        parcels_by_order[parcel.order_id].append(parcel)
     already_bound_in_response = Counter(
         existing[number].order_id for number in tracking_numbers if number in existing
     )
@@ -184,7 +188,19 @@ def preview_predeclared(payload, *, client_factory=FourPxClient, selected_pairs=
         elif not matches:
             status = "order_not_found"
         elif parcel_counts[matches[0].id] + ref_counts[ref] - already_bound_in_response[matches[0].id] > matches[0].expected_parcel_count:
-            status = "parcel_count_mismatch"
+            old_parcels = parcels_by_order.get(matches[0].id, [])
+            # A failed carrier-number label was already scanned locally, then
+            # the order was re-declared with a new 4PX number. The old parcel
+            # has no physical barcode; allow the new label to overwrite it.
+            if (matches[0].warehouse_status == "shipped"
+                    and matches[0].expected_parcel_count == 1
+                    and len(old_parcels) == 1
+                    and old_parcels[0].label_barcode is None
+                    and old_parcels[0].label_number != tracking
+                    and info.get("consignment_status") in ("P", "V", "H", "C", "F")):
+                status = "replace_failed_label"
+            else:
+                status = "parcel_count_mismatch"
         elif existing_parcel and existing_parcel.order_id != matches[0].id:
             status = "label_conflict"
         elif existing_parcel:
@@ -206,7 +222,7 @@ def preview_predeclared(payload, *, client_factory=FourPxClient, selected_pairs=
             "order_number": matches[0].order_number if len(matches) == 1 else None,
             "status": status,
         })
-    actionable = [row for row in result if row["status"] in ("ready_to_bind", "already_bound")
+    actionable = [row for row in result if row["status"] in ("ready_to_bind", "already_bound", "replace_failed_label")
                   and (selected_pairs is None or (row["customer_reference"], row["tracking_number"]) in selected_pairs)]
     if actionable:
         matched_orders = {row["order_id"]: next(order for order in orders if order.id == row["order_id"])
@@ -222,12 +238,12 @@ def preview_predeclared(payload, *, client_factory=FourPxClient, selected_pairs=
             remote_numbers = tracking_by_gid[shopify_graphql.gid_for_order(order.shopify_order_id)]
             if row["tracking_number"] in remote_numbers:
                 row["status"] = "shopify_already_fulfilled"
-            elif remote_numbers:
+            elif remote_numbers and row["status"] != "replace_failed_label":
                 row["status"] = "shopify_tracking_conflict"
     return {
         "date": raw_day, "shop_id": shop_id, "total": len(result),
-        "ready_to_bind": sum(row["status"] == "ready_to_bind" for row in result),
-        "exceptions": sum(row["status"] not in ("ready_to_bind", "already_bound", "shopify_already_fulfilled")
+        "ready_to_bind": sum(row["status"] in ("ready_to_bind", "replace_failed_label") for row in result),
+        "exceptions": sum(row["status"] not in ("ready_to_bind", "already_bound", "replace_failed_label", "shopify_already_fulfilled")
                           for row in result),
         "rows": result,
     }
@@ -242,14 +258,20 @@ def bind_predeclared(payload, *, client_factory=FourPxClient):
     result = preview_predeclared(payload, client_factory=client_factory, selected_pairs={(ref, tracking)})
     matching = [row for row in result["rows"] if row["customer_reference"] == ref
                 and row["tracking_number"] == tracking]
-    if len(matching) != 1 or matching[0]["status"] != "ready_to_bind":
+    if len(matching) != 1 or matching[0]["status"] not in ("ready_to_bind", "replace_failed_label"):
         raise ValidationError("4PX 对单结果已变化或存在异常，请刷新预览后核对")
-    saved = add_shipping_parcel(matching[0]["order_id"], {"shipping_label_number": tracking}, source="4px")
+    if matching[0]["status"] == "replace_failed_label":
+        from app.services.shipping_service import replace_failed_shipping_label
+        saved = replace_failed_shipping_label(matching[0]["order_id"], {"shipping_label_number": tracking})
+        replaced = True
+    else:
+        saved = add_shipping_parcel(matching[0]["order_id"], {"shipping_label_number": tracking}, source="4px")
+        replaced = False
     from app.services.fourpx_barcode_sync_service import enqueue_barcode_sync
 
     enqueue_barcode_sync(result["shop_id"], [tracking])
     return {"order_id": matching[0]["order_id"], "order_number": matching[0]["order_number"],
-            "tracking_number": tracking, "shipping": saved}
+            "tracking_number": tracking, "shipping": saved, "replaced_failed_label": replaced}
 
 
 def bind_and_writeback(payload, *, client_factory=FourPxClient):
@@ -257,11 +279,12 @@ def bind_and_writeback(payload, *, client_factory=FourPxClient):
     from app.services.shopify_fulfillment_service import writeback_tracking
 
     bound = bind_predeclared(payload, client_factory=client_factory)
+    allow_replace = bool(bound.get("replaced_failed_label"))
     shipping = bound["shipping"]
     if len(shipping["parcels"]) < shipping["expected_parcel_count"]:
         return {**bound, "shopify_status": "awaiting_parcels"}
     try:
-        writeback = writeback_tracking(bound["order_id"])
+        writeback = writeback_tracking(bound["order_id"], allow_tracking_replace=allow_replace)
     except ApiError as exc:
         return {**bound, "shopify_status": "failed", "shopify_error": exc.message}
     except Exception:
@@ -310,14 +333,15 @@ def _batch_bind(payload, *, client_factory, bind_only):
     skipped = []
     for ref, tracking in pairs:
         matching = by_pair.get((ref, tracking), [])
-        if len(matching) != 1 or matching[0]["status"] not in ("ready_to_bind", "already_bound"):
+        if len(matching) != 1 or matching[0]["status"] not in (
+                "ready_to_bind", "already_bound", "replace_failed_label"):
             skipped.append({"customer_reference": ref, "tracking_number": tracking,
                             "reason": matching[0]["status"] if len(matching) == 1 else "pair_not_unique"})
             continue
         row = matching[0]
         group = groups.setdefault(row["order_id"], {"order_id": row["order_id"],
             "order_number": row["order_number"], "pairs": [], "newly_bound": 0, "already_bound": 0,
-            "shopify_status": None, "shopify_error": None})
+            "replaced_failed_label": False, "shopify_status": None, "shopify_error": None})
         group["pairs"].append(row)
 
     results = []
@@ -327,7 +351,16 @@ def _batch_bind(payload, *, client_factory, bind_only):
                 group["already_bound"] += 1
                 continue
             try:
-                add_shipping_parcel(group["order_id"], {"shipping_label_number": row["tracking_number"]}, source="4px")
+                if row["status"] == "replace_failed_label":
+                    from app.services.shipping_service import replace_failed_shipping_label
+                    replace_failed_shipping_label(
+                        group["order_id"], {"shipping_label_number": row["tracking_number"]},
+                    )
+                    group["replaced_failed_label"] = True
+                else:
+                    add_shipping_parcel(
+                        group["order_id"], {"shipping_label_number": row["tracking_number"]}, source="4px",
+                    )
                 group["newly_bound"] += 1
             except ApiError as exc:
                 skipped.append({"customer_reference": row["customer_reference"],
@@ -343,7 +376,9 @@ def _batch_bind(payload, *, client_factory, bind_only):
                 group["shopify_status"] = "ready_to_writeback"
             else:
                 try:
-                    writeback = writeback_tracking(order.id)
+                    writeback = writeback_tracking(
+                        order.id, allow_tracking_replace=group.get("replaced_failed_label", False),
+                    )
                     group["shopify_status"] = writeback["status"]
                 except ApiError as exc:
                     group["shopify_status"] = "failed"

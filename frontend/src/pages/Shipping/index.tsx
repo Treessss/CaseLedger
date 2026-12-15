@@ -21,7 +21,8 @@ const fourPxStatusText: Record<string, string> = {
   ready_to_bind: '可绑定', already_bound: '已绑定', duplicate_4px: '4PX 重复', ambiguous_order: '本地订单重复',
   order_not_found: '本地无订单', missing_number: '缺少单号', ineligible_order: '订单不可发货',
   label_conflict: '单号已绑定别单', not_pending: '仓库已出库', not_predeclared: '非预申报状态',
-  parcel_count_mismatch: '包裹数不符', invalid_response: '返回格式异常', pair_not_unique: '对单结果不存在或重复',
+  parcel_count_mismatch: '包裹数不符', replace_failed_label: '可覆盖换号失败单号',
+  invalid_response: '返回格式异常', pair_not_unique: '对单结果不存在或重复',
   shopify_already_fulfilled: 'Shopify 已回填', shopify_tracking_conflict: 'Shopify 单号冲突',
 };
 type SelectableFourPxRow = FourPxPreviewRow & {
@@ -221,7 +222,7 @@ const Shipping: React.FC = () => {
   const pairKey = (row: FourPxPreviewRow) => JSON.stringify([row.customer_reference, row.tracking_number]);
   const selectableRows = (preview?.rows || []).filter((row): row is SelectableFourPxRow => Boolean(
     row.order_id && row.customer_reference && row.tracking_number &&
-    (row.status === 'ready_to_bind' || row.status === 'already_bound')));
+    (row.status === 'ready_to_bind' || row.status === 'already_bound' || row.status === 'replace_failed_label')));
 
   const batchBind = async () => {
     if (!shopId || !previewDate || !preview || !selectedPairKeys.length || batchBusy) return;
@@ -489,17 +490,19 @@ const Shipping: React.FC = () => {
             rowSelection={{ selectedRowKeys: selectedPairKeys, preserveSelectedRowKeys: true,
               onChange: (keys) => setSelectedPairKeys(keys.map(String)),
               getCheckboxProps: (row) => ({ disabled: batchBusy || !row.customer_reference || !row.tracking_number ||
-                (row.status !== 'ready_to_bind' && row.status !== 'already_bound') }) }}
+                (row.status !== 'ready_to_bind' && row.status !== 'already_bound' && row.status !== 'replace_failed_label') }) }}
             columns={[
               { title: '客户单号', dataIndex: 'customer_reference' },
               { title: '4PX 单号', dataIndex: 'tracking_number' },
               { title: '本地订单', dataIndex: 'order_number', render: (_: unknown, row) => row.order_id
                 ? <a onClick={() => history.push(`/orders/detail/${row.order_id}`)}>{row.order_number}</a> : '-' },
               { title: '核对结果', dataIndex: 'status', render: (status: string) =>
-                <Tag color={status === 'ready_to_bind' ? 'green' : status === 'already_bound' ? 'blue' : status === 'shopify_already_fulfilled' ? 'cyan' : 'red'}>
+                <Tag color={status === 'ready_to_bind' || status === 'replace_failed_label' ? 'green' : status === 'already_bound' ? 'blue' : status === 'shopify_already_fulfilled' ? 'cyan' : 'red'}>
                   {fourPxStatusText[status] || status}</Tag> },
-              { title: '操作', key: 'bind', render: (_: unknown, row) => row.status === 'ready_to_bind'
-                ? <Button size="small" disabled={batchBusy} loading={bindingTracking === row.tracking_number} onClick={() => bind(row)}>单条绑定并回填</Button> : '-' },
+              { title: '操作', key: 'bind', render: (_: unknown, row) =>
+                (row.status === 'ready_to_bind' || row.status === 'replace_failed_label')
+                ? <Button size="small" disabled={batchBusy} loading={bindingTracking === row.tracking_number} onClick={() => bind(row)}>
+                    {row.status === 'replace_failed_label' ? '覆盖并回填' : '单条绑定并回填'}</Button> : '-' },
             ]} />
         </>}
       </Card>

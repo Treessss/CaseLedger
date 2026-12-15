@@ -3,7 +3,7 @@
 import requests
 
 from app import db
-from app.models import Order, ShippingParcel
+from app.models import Order, OutboundEvent, ShippingParcel
 from app.services import shopify_graphql
 from app.utils.errors import ForbiddenError, NotFoundError, ValidationError
 from app.utils.security import can_access_shop
@@ -148,7 +148,7 @@ def _save_local_order(order, fulfillment):
     db.session.commit()
 
 
-def writeback_tracking(order_id):
+def writeback_tracking(order_id, *, allow_tracking_replace=False):
     order = Order.query.filter_by(id=order_id).with_for_update().one_or_none()
     if order is None:
         raise NotFoundError("订单不存在")
@@ -185,7 +185,11 @@ def writeback_tracking(order_id):
                     "tracking_numbers": labels, "warehouse_status": order.warehouse_status,
                     "customer_notification_requested": False}
         if existing:
-            raise ValidationError("Shopify 已有不同运单号，禁止自动覆盖，请人工核对")
+            replaced = allow_tracking_replace or OutboundEvent.query.filter_by(
+                order_id=order.id, action="tracking_replace", code=labels[0],
+            ).first() is not None
+            if not replaced:
+                raise ValidationError("Shopify 已有不同运单号，禁止自动覆盖，请人工核对")
         fulfillment = _mutate_once(order.shop, UPDATE_TRACKING, {
             "fulfillmentId": current["id"],
             "trackingInfoInput": {"company": "4PX", "numbers": labels},
