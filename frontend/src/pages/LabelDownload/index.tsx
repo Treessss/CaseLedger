@@ -25,6 +25,7 @@ const LabelDownload: React.FC = () => {
   const [jobProgress, setJobProgress] = useState(0);
   const [jobDone, setJobDone] = useState(0);
   const [jobTotal, setJobTotal] = useState(0);
+  const [jobWarnings, setJobWarnings] = useState<{ order_number?: string | null; tracking: string; error: string }[]>([]);
 
   useEffect(() => {
     if (!loading && !downloading) return;
@@ -53,6 +54,7 @@ const LabelDownload: React.FC = () => {
     setJobProgress(0);
     setJobDone(0);
     setJobTotal(0);
+    setJobWarnings([]);
     message.loading({ key: 'category-pdf', content: '已开始生成面单 PDF，请查看下方进度…', duration: 0 });
     try {
       const started = await startFourPxProductCategoriesJob(shopId, date);
@@ -67,6 +69,7 @@ const LabelDownload: React.FC = () => {
         setJobProgress(job.progress || 0);
         setJobDone(job.done || 0);
         setJobTotal(job.total || 0);
+        setJobWarnings(job.warnings || []);
         if (job.status === 'failed') throw new Error(job.error || '面单生成失败');
         if (job.status === 'done') {
           // Use a native browser download instead of holding a 6MB blob in
@@ -116,6 +119,9 @@ const LabelDownload: React.FC = () => {
               ? `正在查询 4PX 产品分类，已等待 ${elapsed} 秒（通常需要 30–60 秒）`
               : `${jobPhase || '正在生成面单 PDF'} · 已等待 ${elapsed} 秒${jobTotal ? ` · 面单 ${jobDone}/${jobTotal}` : ''}`} />
           {downloading && <Progress percent={jobProgress} status="active" style={{ marginTop: 8 }} />}
+          {!!jobWarnings.length && <Alert type="warning" showIcon style={{ marginTop: 8 }}
+            message={`有 ${jobWarnings.length} 张面单不可用，已跳过`}
+            description={jobWarnings.slice(0, 10).map((item) => `${item.order_number || '-'}：${item.error}`).join('；')} />}
         </div>}
         <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
           读取所选北京时间日期的全部 4PX 预申报面单。一个订单有多个商品时取数量最多的产品；每张面单只归入一个分类。

@@ -329,6 +329,10 @@ def _predeclared_category_plan(shop_id, raw_day):
         # printable label; including it would abort the entire PDF.
         if str(info.get("consignment_status") or "").upper() not in ("P", "V", "H", "C", "F"):
             continue
+        # The carrier may reject a label (for example an out-of-area postcode):
+        # status stays P, but get_no_exmsg is set and there is no printable label.
+        if str(info.get("get_no_exmsg") or "").strip():
+            continue
         matches = by_ref.get(ref, [])
         single_item = False
         model_sort = (2, 0, 0, "")
@@ -437,7 +441,7 @@ def _category_separator_page(title, page_size=None):
     return PdfReader(BytesIO(buffer.getvalue()), strict=False).pages[0]
 
 
-def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf, progress=None):
+def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf, progress=None, failures=None):
     """One merged PDF: [category title page + labels] for every category.
 
     Small categories (<= 5 orders) are placed last. All labels for a day are
@@ -467,7 +471,8 @@ def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf, pr
         progress("正在获取 4PX 面单", 0, len(jobs))
     try:
         fetched = _fetch_predeclared_pages(
-            jobs, credentials, shop.fourpx_environment, download_pdf, progress=progress,
+            jobs, credentials, shop.fourpx_environment, download_pdf,
+            progress=progress, failures=failures,
         )
     except (ApiError, FourPxError, PdfReadError, ValueError, TypeError) as exc:
         raise ValidationError(f"4PX 面单下载失败：{exc}") from exc
@@ -477,17 +482,17 @@ def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf, pr
     writer = PdfWriter()
     total_pages = 0
     for category, items in ordered_groups:
-        first_pages = fetched.get(items[0]["tracking"]) if items else None
-        page_size = None
-        if first_pages:
-            box = first_pages[0].mediabox
-            page_size = (float(box.width), float(box.height))
-        writer.add_page(_category_separator_page(category, page_size))
+        available = [job for job in items if fetched.get(job["tracking"])]
+        if not available:
+            continue
+        first_pages = fetched.get(available[0]["tracking"])
+        box = first_pages[0].mediabox
+        writer.add_page(_category_separator_page(
+            category, (float(box.width), float(box.height)),
+        ))
         total_pages += 1
-        for job in items:
+        for job in available:
             label_pages = fetched.get(job["tracking"])
-            if not label_pages:
-                raise ValidationError(f"4PX 面单缺失：{job['tracking']}")
             for page in label_pages:
                 writer.add_page(page)
                 total_pages += 1
@@ -500,7 +505,7 @@ def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf, pr
     return output.getvalue(), f"4px-labels-{plan['date']}-by-product.pdf"
 
 
-def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf, progress=None):
+def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf, progress=None, failures=None):
     """Fetch label pages, using 4PX's 30-label batch API where possible."""
     pages = {}
     total = len(jobs)
@@ -553,12 +558,24 @@ def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf, progr
                 # Bulk endpoint unavailable for this product: fall back only
                 # for this chunk, while other chunks keep running in parallel.
                 for job in chunk:
-                    pages[job["tracking"]] = single(job)
+                    try:
+                        pages[job["tracking"]] = single(job)
+                    except (ApiError, FourPxError, PdfReadError, ValueError, TypeError, ValidationError) as exc:
+                        if failures is None:
+                            raise
+                        failures.append({"tracking": job["tracking"], "order_number": job.get("order_number"),
+                                         "error": str(exc)[:300]})
                     done += 1
                     report()
 
     for job in single_jobs:
-        pages[job["tracking"]] = single(job)
+        try:
+            pages[job["tracking"]] = single(job)
+        except (ApiError, FourPxError, PdfReadError, ValueError, TypeError, ValidationError) as exc:
+            if failures is None:
+                raise
+            failures.append({"tracking": job["tracking"], "order_number": job.get("order_number"),
+                             "error": str(exc)[:300]})
         done += 1
         report()
     return pages
