@@ -44,12 +44,9 @@ def _run(app, job_id, shop_id, day):
                     percent = min(95, 10 + int(done / total * 80))
                 _update(job_id, phase=phase, done=done, total=total, progress=percent)
 
-            failures = []
-            content, filename = build_categories_pdf(
-                shop_id, day, progress=progress, failures=failures,
-            )
+            content, filename = build_categories_pdf(shop_id, day, progress=progress)
             _update(job_id, status="done", phase="生成完成", progress=100,
-                    content=content, filename=filename, warnings=failures,
+                    content=content, filename=filename,
                     finished_at=datetime.utcnow().isoformat())
         except Exception as exc:  # noqa: BLE001 - report the failure to the polling UI
             _update(job_id, status="failed", phase="生成失败", error=str(exc)[:500],

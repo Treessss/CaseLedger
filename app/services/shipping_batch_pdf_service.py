@@ -314,6 +314,7 @@ def _predeclared_category_plan(shop_id, raw_day):
         if row.chinese_name:
             name_by_title.setdefault(row.original_title, row.chinese_name)
     jobs = {}
+    invalid_records = []
     for entry in raw_rows:
         info = entry.get("consignment_info") if isinstance(entry, dict) else None
         if not isinstance(info, dict):
@@ -325,13 +326,15 @@ def _predeclared_category_plan(shop_id, raw_day):
         if ref.upper().startswith("CF"):
             # CF after-sale labels are intentionally excluded from picking labels.
             continue
-        # 4PX status E is an error/void record whose label API cannot return a
-        # printable label; including it would abort the entire PDF.
-        if str(info.get("consignment_status") or "").upper() not in ("P", "V", "H", "C", "F"):
+        status = str(info.get("consignment_status") or "").upper()
+        if status not in ("P", "V", "H", "C", "F"):
+            invalid_records.append(f"订单 {ref}（4PX {tracking}）：4PX 状态异常 {status or '空'}")
             continue
         # The carrier may reject a label (for example an out-of-area postcode):
         # status stays P, but get_no_exmsg is set and there is no printable label.
-        if str(info.get("get_no_exmsg") or "").strip():
+        carrier_error = str(info.get("get_no_exmsg") or "").strip()
+        if carrier_error:
+            invalid_records.append(f"订单 {ref}（4PX {tracking}）：{carrier_error}")
             continue
         matches = by_ref.get(ref, [])
         single_item = False
@@ -368,6 +371,8 @@ def _predeclared_category_plan(shop_id, raw_day):
                           "model_sort": model_sort,
                           "product_code": str(info.get("logistics_product_code") or "").strip(),
                           "barcode": str(info.get("logistics_channel_no") or "").strip() or tracking}
+    if invalid_records:
+        raise ValidationError("以下订单无法生成面单，请先处理：" + "；".join(invalid_records[:10]))
     groups = defaultdict(list)
     for job in jobs.values():
         groups[job["category"]].append(job)
@@ -441,7 +446,7 @@ def _category_separator_page(title, page_size=None):
     return PdfReader(BytesIO(buffer.getvalue()), strict=False).pages[0]
 
 
-def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf, progress=None, failures=None):
+def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf, progress=None):
     """One merged PDF: [category title page + labels] for every category.
 
     Small categories (<= 5 orders) are placed last. All labels for a day are
@@ -471,8 +476,7 @@ def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf, pr
         progress("正在获取 4PX 面单", 0, len(jobs))
     try:
         fetched = _fetch_predeclared_pages(
-            jobs, credentials, shop.fourpx_environment, download_pdf,
-            progress=progress, failures=failures,
+            jobs, credentials, shop.fourpx_environment, download_pdf, progress=progress,
         )
     except (ApiError, FourPxError, PdfReadError, ValueError, TypeError) as exc:
         raise ValidationError(f"4PX 面单下载失败：{exc}") from exc
@@ -482,17 +486,18 @@ def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf, pr
     writer = PdfWriter()
     total_pages = 0
     for category, items in ordered_groups:
-        available = [job for job in items if fetched.get(job["tracking"])]
-        if not available:
-            continue
-        first_pages = fetched.get(available[0]["tracking"])
-        box = first_pages[0].mediabox
-        writer.add_page(_category_separator_page(
-            category, (float(box.width), float(box.height)),
-        ))
+        first_pages = fetched.get(items[0]["tracking"]) if items else None
+        page_size = None
+        if first_pages:
+            box = first_pages[0].mediabox
+            page_size = (float(box.width), float(box.height))
+        writer.add_page(_category_separator_page(category, page_size))
         total_pages += 1
-        for job in available:
+        for job in items:
             label_pages = fetched.get(job["tracking"])
+            if not label_pages:
+                who = job.get("order_number") or job.get("ref") or job["tracking"]
+                raise ValidationError(f"订单 {who}（4PX {job['tracking']}）没有可用面单")
             for page in label_pages:
                 writer.add_page(page)
                 total_pages += 1
@@ -505,7 +510,7 @@ def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf, pr
     return output.getvalue(), f"4px-labels-{plan['date']}-by-product.pdf"
 
 
-def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf, progress=None, failures=None):
+def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf, progress=None):
     """Fetch label pages, using 4PX's 30-label batch API where possible."""
     pages = {}
     total = len(jobs)
@@ -561,10 +566,10 @@ def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf, progr
                     try:
                         pages[job["tracking"]] = single(job)
                     except (ApiError, FourPxError, PdfReadError, ValueError, TypeError, ValidationError) as exc:
-                        if failures is None:
-                            raise
-                        failures.append({"tracking": job["tracking"], "order_number": job.get("order_number"),
-                                         "error": str(exc)[:300]})
+                        who = job.get("order_number") or job.get("ref") or job["tracking"]
+                        raise ValidationError(
+                            f"订单 {who}（4PX {job['tracking']}）面单获取失败：{exc}"
+                        ) from exc
                     done += 1
                     report()
 
@@ -572,10 +577,10 @@ def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf, progr
         try:
             pages[job["tracking"]] = single(job)
         except (ApiError, FourPxError, PdfReadError, ValueError, TypeError, ValidationError) as exc:
-            if failures is None:
-                raise
-            failures.append({"tracking": job["tracking"], "order_number": job.get("order_number"),
-                             "error": str(exc)[:300]})
+            who = job.get("order_number") or job.get("ref") or job["tracking"]
+            raise ValidationError(
+                f"订单 {who}（4PX {job['tracking']}）面单获取失败：{exc}"
+            ) from exc
         done += 1
         report()
     return pages
