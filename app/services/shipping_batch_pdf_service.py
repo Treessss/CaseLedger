@@ -326,10 +326,9 @@ def _predeclared_category_plan(shop_id, raw_day):
         if ref.upper().startswith("CF"):
             # CF after-sale labels are intentionally excluded from picking labels.
             continue
-        status = str(info.get("consignment_status") or "").upper()
-        if status not in ("P", "V", "H", "C", "F"):
-            invalid_records.append(f"订单 {ref}（4PX {tracking}）：4PX 状态异常 {status or '空'}")
-            continue
+        # Do not reject a status E record up front: some E records still have a
+        # printable label. The actual label API decides; only a genuinely
+        # unprintable record raises an order-specific error later.
         # The carrier may reject a label (for example an out-of-area postcode):
         # status stays P, but get_no_exmsg is set and there is no printable label.
         carrier_error = str(info.get("get_no_exmsg") or "").strip()
