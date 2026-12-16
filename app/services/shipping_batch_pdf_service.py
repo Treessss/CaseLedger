@@ -326,6 +326,12 @@ def _predeclared_category_plan(shop_id, raw_day):
         if ref.upper().startswith("CF"):
             # CF after-sale labels are intentionally excluded from picking labels.
             continue
+        # A 4PX record with no matching local customer/order reference is not
+        # part of this shop's picking output; ignore it instead of blocking the
+        # whole PDF. This also applies to 4PX-side CCU records.
+        matches = by_ref.get(ref, [])
+        if not matches:
+            continue
         # Do not reject a status E record up front: some E records still have a
         # printable label. The actual label API decides; only a genuinely
         # unprintable record raises an order-specific error later.
@@ -335,7 +341,6 @@ def _predeclared_category_plan(shop_id, raw_day):
         if carrier_error:
             invalid_records.append(f"订单 {ref}（4PX {tracking}）：{carrier_error}")
             continue
-        matches = by_ref.get(ref, [])
         single_item = False
         model_sort = (2, 0, 0, "")
         if len(matches) != 1:
