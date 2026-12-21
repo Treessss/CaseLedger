@@ -122,6 +122,24 @@ def lookup_packing_list(args):
     identities = {("order", parcel.order_id) for parcel in parcels}
     identities.update(("order", order.id) for order in orders)
     identities.update(("after_sale", record.id) for record in after_sales)
+    if not identities and len(number) >= 8 and number.startswith(("GV", "4PX", "OLS")):
+        # A newly printed 4PX label can be scanned before its GV barcode sync
+        # reaches the local parcel. Refetch pending labels once on a miss.
+        from app.services.shipping_queue_service import _supplement_scan_barcodes
+        try:
+            _supplement_scan_barcodes(shop_id, number)
+        except Exception:  # noqa: BLE001 - keep the original not-found result
+            db.session.rollback()
+        parcels = ShippingParcel.query.filter(
+            ShippingParcel.shop_id == shop_id,
+            or_(func.upper(ShippingParcel.label_number) == code,
+                func.upper(ShippingParcel.label_barcode) == code),
+        ).limit(2).all()
+        sale = resolve_after_sale_label(shop_id, code, allow_reference=True)
+        after_sales = [sale] if sale else []
+        identities = {("order", parcel.order_id) for parcel in parcels}
+        identities.update(("order", order.id) for order in orders)
+        identities.update(("after_sale", record.id) for record in after_sales)
     if not identities:
         raise NotFoundError("当前店铺未找到对应订单或物流单号")
     if len(identities) != 1:
