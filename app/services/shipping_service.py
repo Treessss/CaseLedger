@@ -182,7 +182,7 @@ def set_expected_parcel_count(order_id, payload):
     return _summary(order)
 
 
-def add_shipping_parcel(order_id, payload, source="manual"):
+def add_shipping_parcel(order_id, payload, source="manual", label_barcode=None):
     order = _order_for_update(order_id)
     number = _label_number(payload)
     if order.warehouse_status != "pending":
@@ -190,8 +190,13 @@ def add_shipping_parcel(order_id, payload, source="manual"):
     if ShippingParcel.query.filter_by(order_id=order.id).count() >= order.expected_parcel_count:
         raise ValidationError("已登记标签数达到应有包裹数，请先核对包裹数")
     _check_label_unique(order, number)
+    barcode = normalize_label_code(label_barcode) if label_barcode else None
+    if source == "manual":
+        barcode = number
+    if barcode:
+        _check_label_unique(order, barcode)
     parcel = ShippingParcel(shop_id=order.shop_id, order_id=order.id, label_number=number,
-                            label_barcode=number if source == "manual" else None, source=source)
+                            label_barcode=barcode, source=source)
     db.session.add(parcel)
     if not order.shipping_label_number:
         order.shipping_label_number = number
@@ -246,9 +251,11 @@ def replace_failed_shipping_label(order_id, payload):
     if normalize_label_code(parcel.label_number) == number:
         return _summary(order)
     _check_label_unique(order, number, parcel.id)
+    if payload.get("label_barcode"):
+        _check_label_unique(order, normalize_label_code(payload.get("label_barcode")), parcel.id)
     old_number = parcel.label_number
     parcel.label_number = number
-    parcel.label_barcode = None
+    parcel.label_barcode = normalize_label_code(payload.get("label_barcode")) if payload.get("label_barcode") else None
     parcel.source = "4px"
     order.shipping_label_number = number
     order.shipping_label_source = "4px"

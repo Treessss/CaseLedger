@@ -219,6 +219,7 @@ def preview_predeclared(payload, *, client_factory=FourPxClient, selected_pairs=
         result.append({
             "customer_reference": ref or None,
             "tracking_number": tracking or None,
+            "label_barcode": str(info.get("logistics_channel_no") or "").strip() or None,
             "consignment_status": info.get("consignment_status"),
             "order_id": matches[0].id if len(matches) == 1 else None,
             "order_number": matches[0].order_number if len(matches) == 1 else None,
@@ -264,10 +265,16 @@ def bind_predeclared(payload, *, client_factory=FourPxClient):
         raise ValidationError("4PX 对单结果已变化或存在异常，请刷新预览后核对")
     if matching[0]["status"] == "replace_failed_label":
         from app.services.shipping_service import replace_failed_shipping_label
-        saved = replace_failed_shipping_label(matching[0]["order_id"], {"shipping_label_number": tracking})
+        saved = replace_failed_shipping_label(
+            matching[0]["order_id"],
+            {"shipping_label_number": tracking, "label_barcode": matching[0].get("label_barcode")},
+        )
         replaced = True
     else:
-        saved = add_shipping_parcel(matching[0]["order_id"], {"shipping_label_number": tracking}, source="4px")
+        saved = add_shipping_parcel(
+            matching[0]["order_id"], {"shipping_label_number": tracking}, source="4px",
+            label_barcode=matching[0].get("label_barcode"),
+        )
         replaced = False
     from app.services.fourpx_barcode_sync_service import enqueue_barcode_sync
 
@@ -356,12 +363,15 @@ def _batch_bind(payload, *, client_factory, bind_only):
                 if row["status"] == "replace_failed_label":
                     from app.services.shipping_service import replace_failed_shipping_label
                     replace_failed_shipping_label(
-                        group["order_id"], {"shipping_label_number": row["tracking_number"]},
+                        group["order_id"],
+                        {"shipping_label_number": row["tracking_number"],
+                         "label_barcode": row.get("label_barcode")},
                     )
                     group["replaced_failed_label"] = True
                 else:
                     add_shipping_parcel(
                         group["order_id"], {"shipping_label_number": row["tracking_number"]}, source="4px",
+                        label_barcode=row.get("label_barcode"),
                     )
                 group["newly_bound"] += 1
             except ApiError as exc:
