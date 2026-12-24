@@ -22,6 +22,7 @@ from app.services.fourpx_label_service import _trusted_pdf_url, fetch_label_data
 from app.services.shipping_service import _check_label_unique, _commit_labels
 from app.services.shipping_queue_service import _shop_id, ready_rows
 from app.utils.errors import ApiError, ValidationError
+from app.utils.order_lines import is_tip_line
 
 MAX_LABEL_BYTES = 8 * 1024 * 1024
 MAX_BATCH_BYTES = 100 * 1024 * 1024
@@ -235,6 +236,23 @@ def _get_cached_plan(shop_id, raw_day):
     return plan
 
 
+def _has_duplicate_variant(items):
+    """True when one order contains quantity >= 2 of the same product variant."""
+    counts = defaultdict(int)
+    for item in items:
+        quantity = max(int(item.quantity or 0), 0)
+        if quantity <= 0 or is_tip_line(item):
+            continue
+        variant_id = getattr(item, "shopify_variant_id", None)
+        if variant_id:
+            key = ("variant", str(variant_id))
+        else:
+            key = ("title_variant", str(item.title or "").casefold(),
+                   str(item.variant_title or "").casefold())
+        counts[key] += quantity
+    return any(quantity >= 2 for quantity in counts.values())
+
+
 def _category_line_sort_key(job):
     """Single-item orders first, then group Pro / Pro Max, newest model first."""
     return (0 if job.get("single_item") else 1, *job.get("model_sort", (2, 0, 0, "")))
@@ -350,6 +368,7 @@ def _predeclared_category_plan(shop_id, raw_day):
             order = matches[0]
             order_number = order.order_number
             positive_items = [item for item in order.items if int(item.quantity or 0) > 0]
+            duplicate_variant = _has_duplicate_variant(positive_items)
             totals = defaultdict(int)
             chosen_items = {}
             for item in positive_items:
@@ -369,6 +388,8 @@ def _predeclared_category_plan(shop_id, raw_day):
                 category = (name_by_pid.get(getattr(item, "shopify_product_id", None))
                             or name_by_title.get(raw_title) or raw_title)
                 model_sort = _phone_model_sort(getattr(item, "variant_title", ""), getattr(item, "title", ""))
+                if duplicate_variant:
+                    category = "其他"
         jobs[tracking] = {"tracking": tracking, "category": category,
                           "order_number": order_number, "ref": ref,
                           "single_item": single_item,
