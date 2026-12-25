@@ -116,6 +116,12 @@ export const toBeijingTime = (date: any) => {
  * @param utcTime UTC时间字符串或Date对象
  * @returns 简短的北京时间格式 'MM-DD HH:mm'
  */
+/** Current Beijing business date; the day rolls over at 07:00 by default. */
+export const getCurrentBeijingBusinessDate = (startHour = 7): string => {
+  const now = dayjs().tz(BEIJING_TIMEZONE);
+  return (now.hour() >= startHour ? now : now.subtract(1, 'day')).format('YYYY-MM-DD');
+};
+
 export const formatShortBeijingTime = (
   utcTime: string | Date | null | undefined,
 ): string => {

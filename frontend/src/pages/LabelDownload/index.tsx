@@ -1,10 +1,12 @@
 import { FilePdfOutlined } from '@ant-design/icons';
 import { PageContainer } from '@ant-design/pro-components';
 import { Alert, Button, Card, DatePicker, message, Progress, Space, Table, Typography } from 'antd';
+import dayjs from 'dayjs';
 import React, { useEffect, useState } from 'react';
 import { ShopRequiredNotice } from '@/components';
 import { ALL_SHOPS, getSelectedShopId } from '@/utils/shop';
 import { getErrorMessage } from '@/utils/error';
+import { getCurrentBeijingBusinessDate } from '@/utils/timezone';
 import {
   getFourPxProductCategoriesJob,
   listFourPxProductCategories,
@@ -15,7 +17,7 @@ import {
 const LabelDownload: React.FC = () => {
   const selectedShop = getSelectedShopId();
   const shopId = selectedShop === ALL_SHOPS ? null : Number(selectedShop);
-  const [date, setDate] = useState<string>();
+  const [date, setDate] = useState<string | undefined>(() => getCurrentBeijingBusinessDate());
   const [categories, setCategories] = useState<FourPxProductCategory[]>([]);
   const [totalLabels, setTotalLabels] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -100,10 +102,11 @@ const LabelDownload: React.FC = () => {
     {!shopId ? <ShopRequiredNotice reason="面单按店铺隔离，请先选择店铺。" /> : <>
       <Card>
         <Space wrap>
-          <DatePicker onChange={(_, value) => {
-            setDate(typeof value === 'string' ? value : undefined);
-            setCategories([]); setTotalLabels(0);
-          }} />
+          <DatePicker value={date ? dayjs(date) : null} allowClear={false}
+            onChange={(_, value) => {
+              setDate(typeof value === 'string' ? value : undefined);
+              setCategories([]); setTotalLabels(0);
+            }} />
           <Button loading={loading} disabled={!date || loading} onClick={() => void load()}>
             {loading ? `查询中 ${elapsed}s` : '查询产品分类'}
           </Button>
@@ -126,7 +129,7 @@ const LabelDownload: React.FC = () => {
         <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
           读取所选北京时间日期的全部 4PX 预申报面单。一个订单有多个商品时取数量最多的产品；每张面单只归入一个分类。
           分类名优先使用系统中配置的中文产品名；同一产品会先插入一张名称页，再放该产品的面单。
-          订单数 ≤5 的产品合并为“其他”，排在最后，不再单独插入产品名称页。CF 售后补发面单不参与。
+          订单数 ≤5 的产品合并为“其他”，排在最后，不再单独插入产品名称页。CF 售后补发面单不参与。默认日期按北京时间早上 7 点切换。
         </Typography.Paragraph>
       </Card>
       {!!categories.length && <Card style={{ marginTop: 16 }}>
