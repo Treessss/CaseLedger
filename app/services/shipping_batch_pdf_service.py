@@ -224,13 +224,13 @@ def _fetch_optimized(jobs, credentials, environment, download_pdf):
     return sorted(completed, key=lambda item: item[0])
 
 
-def _get_cached_plan(shop_id, raw_day):
-    key = (int(shop_id), str(raw_day))
+def _get_cached_plan(shop_id, raw_day, start_time="07:00"):
+    key = (int(shop_id), str(raw_day), str(start_time))
     with _PLAN_CACHE_LOCK:
         entry = _PLAN_CACHE.get(key)
         if entry and monotonic() - entry[0] <= _PLAN_CACHE_TTL:
             return entry[1]
-    plan = _predeclared_category_plan(shop_id, raw_day)
+    plan = _predeclared_category_plan(shop_id, raw_day, start_time)
     with _PLAN_CACHE_LOCK:
         _PLAN_CACHE[key] = (monotonic(), plan)
     return plan
@@ -275,7 +275,7 @@ def _phone_model_sort(variant_title, title):
     return (-generation, group, -MODEL_TIER.get(tier, 1), color, (variant_title or title or "").casefold())
 
 
-def _predeclared_category_plan(shop_id, raw_day):
+def _predeclared_category_plan(shop_id, raw_day, raw_start_time="07:00"):
     """Assign every 4PX predeclared tracking number to exactly one product category.
 
     For a multi-product order, the category is the product with the highest
@@ -286,11 +286,16 @@ def _predeclared_category_plan(shop_id, raw_day):
         day = date.fromisoformat(str(raw_day or ""))
     except ValueError as exc:
         raise ValidationError("请选择有效的北京时间日期") from exc
-    # Label business day starts at 07:00 Beijing time. Before 07:00 the current
-    # business day is still the previous calendar date.
-    business_today = (datetime.now(ZoneInfo("Asia/Shanghai")) - timedelta(hours=7)).date()
-    if day > business_today:
+    now_bj = datetime.now(ZoneInfo("Asia/Shanghai"))
+    if day > now_bj.date():
         raise ValidationError("不能查询未来日期")
+    try:
+        hour, minute = [int(part) for part in str(raw_start_time or "07:00").strip().split(":")[:2]]
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            raise ValueError
+        start_clock = time(hour, minute)
+    except (TypeError, ValueError):
+        raise ValidationError("开始时间格式应为 HH:MM") from None
     shop = db.session.get(Shop, shop_id)
     if shop is None:
         raise ValidationError("店铺不存在")
@@ -298,8 +303,12 @@ def _predeclared_category_plan(shop_id, raw_day):
         credentials = shop.get_fourpx_credentials()
     except ShopCredentialError as exc:
         raise ValidationError(str(exc)) from exc
-    start = datetime.combine(day, time(7, 0), ZoneInfo("Asia/Shanghai")).astimezone(ZoneInfo("UTC"))
-    end = start + timedelta(days=1)
+    start = datetime.combine(day, start_clock, ZoneInfo("Asia/Shanghai")).astimezone(ZoneInfo("UTC"))
+    end = datetime.combine(day, time(23, 59, 59), ZoneInfo("Asia/Shanghai")).astimezone(ZoneInfo("UTC"))
+    if day == now_bj.date():
+        end = min(end, now_bj.astimezone(ZoneInfo("UTC")))
+    if start > end:
+        raise ValidationError("开始时间不能晚于当前时间，请手动调整开始时间")
     from app.services.fourpx_preview_service import _fetch_predeclared
 
     try:
@@ -430,11 +439,13 @@ def _predeclared_category_plan(shop_id, raw_day):
         large_groups.items(),
         key=lambda item: (item[0] == "其他", -len(item[1]), item[0].casefold()),
     ))
-    return {"date": day.isoformat(), "shop_id": shop_id, "groups": ordered_groups}
+    return {"date": day.isoformat(), "shop_id": shop_id,
+            "start_time": start_clock.strftime("%H:%M"), "end_time": end.astimezone(ZoneInfo("Asia/Shanghai")).strftime("%H:%M"),
+            "groups": ordered_groups}
 
 
-def list_predeclared_categories(raw_shop_id, raw_day):
-    plan = _get_cached_plan(int(raw_shop_id), raw_day)
+def list_predeclared_categories(raw_shop_id, raw_day, start_time="07:00"):
+    plan = _get_cached_plan(int(raw_shop_id), raw_day, start_time)
     categories = []
     for category, jobs in plan["groups"].items():
         order_numbers = {row["order_number"] for row in jobs if row["order_number"]}
@@ -445,6 +456,7 @@ def list_predeclared_categories(raw_shop_id, raw_day):
             "order_numbers": sorted(order_numbers, key=_order_number_sort_key),
         })
     return {"date": plan["date"], "shop_id": plan["shop_id"],
+            "start_time": plan.get("start_time"), "end_time": plan.get("end_time"),
             "total_labels": sum(row["label_count"] for row in categories),
             "categories": categories}
 
@@ -474,7 +486,7 @@ def _category_separator_page(title, page_size=None):
     return PdfReader(BytesIO(buffer.getvalue()), strict=False).pages[0]
 
 
-def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf, progress=None):
+def build_categories_pdf(raw_shop_id, raw_day, *, start_time="07:00", download_pdf=_download_pdf, progress=None):
     """One merged PDF: [category title page + labels] for every category.
 
     Small categories (<= 5 orders) are placed last. All labels for a day are
@@ -482,7 +494,7 @@ def build_categories_pdf(raw_shop_id, raw_day, *, download_pdf=_download_pdf, pr
     """
     if progress:
         progress("正在读取 4PX 预申报", 0, 0)
-    plan = _get_cached_plan(int(raw_shop_id), raw_day)
+    plan = _get_cached_plan(int(raw_shop_id), raw_day, start_time)
     shop = db.session.get(Shop, plan["shop_id"])
     if shop is None:
         raise ValidationError("店铺不存在")

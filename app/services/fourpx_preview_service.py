@@ -64,13 +64,14 @@ def _fetch_predeclared(client, start, end, day):
     # Any range that reaches into the future is current-day style, regardless
     # of the calendar date label. This also handles the 07:00–07:00 label
     # business day crossing midnight.
-    if end > now:
-        if start >= now:
+    if day == today or end > now:
+        effective_now = min(now, end)
+        if start >= effective_now:
             return []
         # 4PX rejects a large current-day window, but it accepts 15-minute
         # slices. Use six-hour windows for completed blocks and 15-minute
         # windows inside the current block; never skip current data.
-        elapsed = max(0, int((now - start).total_seconds()))
+        elapsed = max(0, int((effective_now - start).total_seconds()))
         current_block = start + timedelta(hours=3 * (elapsed // (3 * 3600)))
         windows = []
         cursor = start
@@ -79,8 +80,8 @@ def _fetch_predeclared(client, start, end, day):
             windows.append((cursor, window_end))
             cursor = window_end
         cursor = current_block
-        while cursor < now:
-            window_end = min(cursor + timedelta(minutes=15), now)
+        while cursor < effective_now:
+            window_end = min(cursor + timedelta(minutes=15), effective_now)
             windows.append((cursor, window_end))
             cursor = window_end
     elif day >= today - timedelta(days=1):

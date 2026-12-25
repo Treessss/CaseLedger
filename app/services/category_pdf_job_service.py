@@ -33,7 +33,7 @@ def _update(job_id, **changes):
             job.update(changes)
 
 
-def _run(app, job_id, shop_id, day):
+def _run(app, job_id, shop_id, day, start_time):
     with app.app_context():
         try:
             from app.services.shipping_batch_pdf_service import build_categories_pdf
@@ -44,7 +44,7 @@ def _run(app, job_id, shop_id, day):
                     percent = min(95, 10 + int(done / total * 80))
                 _update(job_id, phase=phase, done=done, total=total, progress=percent)
 
-            content, filename = build_categories_pdf(shop_id, day, progress=progress)
+            content, filename = build_categories_pdf(shop_id, day, start_time=start_time, progress=progress)
             _update(job_id, status="done", phase="生成完成", progress=100,
                     content=content, filename=filename,
                     finished_at=datetime.utcnow().isoformat())
@@ -53,7 +53,7 @@ def _run(app, job_id, shop_id, day):
                     finished_at=datetime.utcnow().isoformat())
 
 
-def start(shop_id, day):
+def start(shop_id, day, start_time="07:00"):
     _cleanup()
     job_id = uuid.uuid4().hex
     app = current_app._get_current_object()
@@ -64,7 +64,7 @@ def start(shop_id, day):
             "content": None, "created_ts": time.time(),
             "finished_at": None, "download_token": uuid.uuid4().hex,
         }
-    threading.Thread(target=_run, args=(app, job_id, shop_id, day), daemon=True).start()
+    threading.Thread(target=_run, args=(app, job_id, shop_id, day, start_time), daemon=True).start()
     return job_id
 
 

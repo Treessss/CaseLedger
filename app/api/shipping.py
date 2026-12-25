@@ -47,7 +47,7 @@ def download_ready_labels_pdf():
 @bp.route("/shipping/4px/categories", methods=["GET"])
 def list_fourpx_product_categories():
     return ok(shipping_batch_pdf_service.list_predeclared_categories(
-        request.args.get("shop_id"), request.args.get("date"),
+        request.args.get("shop_id"), request.args.get("date"), request.args.get("start_time", "07:00"),
     ))
 
 
@@ -64,7 +64,9 @@ def download_public_label_job(job_id, token):
 @bp.route("/shipping/4px/categories/jobs", methods=["POST"])
 def start_fourpx_categories_job():
     payload = request.get_json(silent=True) or {}
-    job_id = category_pdf_job_service.start(payload.get("shop_id"), payload.get("date"))
+    job_id = category_pdf_job_service.start(
+        payload.get("shop_id"), payload.get("date"), payload.get("start_time", "07:00"),
+    )
     return ok({"job_id": job_id}, message="已开始生成面单 PDF")
 
 
@@ -89,6 +91,7 @@ def download_fourpx_categories_job(job_id):
 def download_fourpx_product_categories():
     content, filename = shipping_batch_pdf_service.build_categories_pdf(
         request.args.get("shop_id"), request.args.get("date"),
+        start_time=request.args.get("start_time", "07:00"),
     )
     return send_file(BytesIO(content), mimetype="application/pdf", as_attachment=True, download_name=filename)
 

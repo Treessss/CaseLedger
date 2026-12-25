@@ -1,12 +1,12 @@
 import { FilePdfOutlined } from '@ant-design/icons';
 import { PageContainer } from '@ant-design/pro-components';
-import { Alert, Button, Card, DatePicker, message, Progress, Space, Table, Typography } from 'antd';
+import { Alert, Button, Card, DatePicker, message, Progress, Space, Table, TimePicker, Typography } from 'antd';
 import dayjs from 'dayjs';
 import React, { useEffect, useState } from 'react';
 import { ShopRequiredNotice } from '@/components';
 import { ALL_SHOPS, getSelectedShopId } from '@/utils/shop';
 import { getErrorMessage } from '@/utils/error';
-import { getCurrentBeijingBusinessDate } from '@/utils/timezone';
+import { getCurrentBeijingTime } from '@/utils/timezone';
 import {
   getFourPxProductCategoriesJob,
   listFourPxProductCategories,
@@ -17,7 +17,8 @@ import {
 const LabelDownload: React.FC = () => {
   const selectedShop = getSelectedShopId();
   const shopId = selectedShop === ALL_SHOPS ? null : Number(selectedShop);
-  const [date, setDate] = useState<string | undefined>(() => getCurrentBeijingBusinessDate());
+  const [date, setDate] = useState<string | undefined>(() => getCurrentBeijingTime('YYYY-MM-DD'));
+  const [startTime, setStartTime] = useState('07:00');
   const [categories, setCategories] = useState<FourPxProductCategory[]>([]);
   const [totalLabels, setTotalLabels] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -40,7 +41,7 @@ const LabelDownload: React.FC = () => {
     if (!shopId || !date || loading) return;
     setLoading(true);
     try {
-      const response = await listFourPxProductCategories(shopId, date);
+      const response = await listFourPxProductCategories(shopId, date, startTime);
       setCategories(response.data.categories);
       setTotalLabels(response.data.total_labels);
       message.success(`共 ${response.data.total_labels} 张面单，${response.data.categories.length} 个产品分类`);
@@ -59,7 +60,7 @@ const LabelDownload: React.FC = () => {
     setJobWarnings([]);
     message.loading({ key: 'category-pdf', content: '已开始生成面单 PDF，请查看下方进度…', duration: 0 });
     try {
-      const started = await startFourPxProductCategoriesJob(shopId, date);
+      const started = await startFourPxProductCategoriesJob(shopId, date, startTime);
       const jobId = started.data.job_id;
       // Poll until the background generator finishes. This keeps the HTTP
       // request small and gives the operator a real progress percentage.
@@ -107,6 +108,13 @@ const LabelDownload: React.FC = () => {
               setDate(typeof value === 'string' ? value : undefined);
               setCategories([]); setTotalLabels(0);
             }} />
+          <Typography.Text type="secondary">开始时间</Typography.Text>
+          <TimePicker value={dayjs(`2000-01-01T${startTime}:00`)} format="HH:mm" minuteStep={1}
+            allowClear={false}
+            onChange={(value) => {
+              setStartTime(value ? value.format('HH:mm') : '07:00');
+              setCategories([]); setTotalLabels(0);
+            }} />
           <Button loading={loading} disabled={!date || loading} onClick={() => void load()}>
             {loading ? `查询中 ${elapsed}s` : '查询产品分类'}
           </Button>
@@ -129,7 +137,7 @@ const LabelDownload: React.FC = () => {
         <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
           读取所选北京时间日期的全部 4PX 预申报面单。一个订单有多个商品时取数量最多的产品；每张面单只归入一个分类。
           分类名优先使用系统中配置的中文产品名；同一产品会先插入一张名称页，再放该产品的面单。
-          订单数 ≤5 的产品合并为“其他”，排在最后，不再单独插入产品名称页。CF 售后补发面单不参与。默认日期按北京时间早上 7 点切换；所选日期对应早上 7 点至次日早上 7 点。
+          订单数 ≤5 的产品合并为“其他”，排在最后，不再单独插入产品名称页。CF 售后补发面单不参与。开始时间默认 07:00，可手动调整；查询截止当天 23:59，若为当天则截止当前时间。
         </Typography.Paragraph>
       </Card>
       {!!categories.length && <Card style={{ marginTop: 16 }}>
