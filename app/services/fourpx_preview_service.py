@@ -60,11 +60,16 @@ def _fetch_predeclared_window(client, start, end):
 def _fetch_predeclared(client, start, end, day):
     """Use the full-day call when safe, but chunk today's / failing ranges."""
     today = datetime.now(BEIJING).date()
-    if day == today:
+    now = datetime.now(UTC)
+    # Any range that reaches into the future is current-day style, regardless
+    # of the calendar date label. This also handles the 07:00–07:00 label
+    # business day crossing midnight.
+    if end > now:
+        if start >= now:
+            return []
         # 4PX rejects a large current-day window, but it accepts 15-minute
         # slices. Use six-hour windows for completed blocks and 15-minute
-        # windows inside the current block; never skip today's data.
-        now = datetime.now(UTC)
+        # windows inside the current block; never skip current data.
         elapsed = max(0, int((now - start).total_seconds()))
         current_block = start + timedelta(hours=3 * (elapsed // (3 * 3600)))
         windows = []

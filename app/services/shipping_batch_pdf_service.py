@@ -286,7 +286,10 @@ def _predeclared_category_plan(shop_id, raw_day):
         day = date.fromisoformat(str(raw_day or ""))
     except ValueError as exc:
         raise ValidationError("请选择有效的北京时间日期") from exc
-    if day > datetime.now(ZoneInfo("Asia/Shanghai")).date():
+    # Label business day starts at 07:00 Beijing time. Before 07:00 the current
+    # business day is still the previous calendar date.
+    business_today = (datetime.now(ZoneInfo("Asia/Shanghai")) - timedelta(hours=7)).date()
+    if day > business_today:
         raise ValidationError("不能查询未来日期")
     shop = db.session.get(Shop, shop_id)
     if shop is None:
@@ -295,7 +298,7 @@ def _predeclared_category_plan(shop_id, raw_day):
         credentials = shop.get_fourpx_credentials()
     except ShopCredentialError as exc:
         raise ValidationError(str(exc)) from exc
-    start = datetime.combine(day, time.min, ZoneInfo("Asia/Shanghai")).astimezone(ZoneInfo("UTC"))
+    start = datetime.combine(day, time(7, 0), ZoneInfo("Asia/Shanghai")).astimezone(ZoneInfo("UTC"))
     end = start + timedelta(days=1)
     from app.services.fourpx_preview_service import _fetch_predeclared
 
