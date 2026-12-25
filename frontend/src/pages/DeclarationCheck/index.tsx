@@ -342,20 +342,28 @@ const DeclarationCheck: React.FC = () => {
     {
       title: '订单号',
       dataIndex: 'order_number',
+      width: 110,
       render: (value: string, row: DeclarationCheckRow) => (
         <Space direction="vertical" size={0}>
-          <Typography.Text strong>{value}</Typography.Text>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>{row.order_date?.slice(0, 10) || ''}</Typography.Text>
+          <Typography.Text strong style={{ whiteSpace: 'nowrap' }}>{value}</Typography.Text>
+          <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>{row.order_date?.slice(0, 10) || ''}</Typography.Text>
         </Space>
       ),
     },
     {
       title: '目的地',
-      render: (_: unknown, row: DeclarationCheckRow) => `${row.country_name} ${row.postal_code}`,
+      width: 115,
+      render: (_: unknown, row: DeclarationCheckRow) => (
+        <Space direction="vertical" size={0}>
+          <span style={{ whiteSpace: 'nowrap' }}>{row.country_name}</span>
+          <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>{row.postal_code}</Typography.Text>
+        </Space>
+      ),
     },
     { title: '件数', dataIndex: 'quantity', width: 70 },
     {
       title: '收件信息',
+      width: 290,
       render: (_: unknown, row: DeclarationCheckRow) => (
         <Space direction="vertical" size={0}>
           <Typography.Text>{row.recipient?.first_name} {row.recipient?.last_name}</Typography.Text>
@@ -368,9 +376,10 @@ const DeclarationCheck: React.FC = () => {
     },
     {
       title: '拦截原因',
+      width: 390,
       render: (_: unknown, row: DeclarationCheckRow) => (
         <Space size={[4, 4]} wrap>
-          {row.blockers.map((reason) => <Tag color="red" key={reason}>{reason}</Tag>)}
+          {row.blockers.map((reason) => <Tag color="red" key={reason} style={{ whiteSpace: 'normal' }}>{reason}</Tag>)}
         </Space>
       ),
     },
@@ -538,6 +547,7 @@ const DeclarationCheck: React.FC = () => {
           loading={loading}
           columns={tab === 'ready' ? readyColumns : blockedColumns}
           dataSource={data?.orders || []}
+          scroll={{ x: 1400 }}
           rowSelection={{
             selectedRowKeys: selectedIds,
             onChange: (keys) => setSelectedIds(keys.map(Number)),
