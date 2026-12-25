@@ -233,6 +233,21 @@ def _smart_rejection_keys(shop_id):
     return {(str(country or "").upper(), _normalized_postal(postal)) for country, postal in rows}
 
 
+def _ca_smart_requires_light_fallback(row, detail):
+    """CA smart rejection reasons that should automatically retry as light."""
+    if row.get("country") != "CA" or not row.get("product"):
+        return False
+    if row["product"].get("key") != "smart":
+        return False
+    message = str(detail or "")
+    return any(token in message for token in (
+        "无法提供派送服务",
+        "暂未在CA开通服务",
+        "邮编不在服务商服务范围内",
+        "收件人邮编不在服务商服务范围内",
+    ))
+
+
 def _record_smart_rejection(shop_id, country, postal, detail):
     code = None
     message = str(detail or "")[:500]
@@ -1311,9 +1326,7 @@ def create_declarations(args, *, client_factory=None):
             else:
                 detail = getattr(exc, "details", None) or str(exc)
                 # 加拿大智选邮编不可派送：记录该邮编，并自动用轻小件(S5058)重试一次
-                if (row.get("country") == "CA" and row.get("product")
-                        and row["product"].get("key") == "smart"
-                        and "无法提供派送服务" in detail):
+                if _ca_smart_requires_light_fallback(row, detail):
                     _record_smart_rejection(shop_id, "CA", order.shipping_address.get("zip") if isinstance(order.shipping_address, dict) else "",
                                             detail)
                     fallback_row = {
