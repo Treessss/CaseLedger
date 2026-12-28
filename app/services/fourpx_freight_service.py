@@ -94,6 +94,10 @@ def sync_order_freight(order_id, *, client_factory=FourPxClient):
         detail = getattr(exc, "details", None)
         raise ValidationError(detail or "4PX 尚未出账（可能还没揽收/称重），请稍后再同步") from exc
     parsed = _parse_payload(raw)
+    if parsed["total_fee"] <= 0:
+        # 4PX can return an all-zero fee shell before billing is finalized.
+        # Never treat it as a final auto cost; retry later instead.
+        raise ValidationError("4PX 费用尚未正式出账（当前费用为 0），请稍后重试")
     row = FourPxFreight.query.filter_by(order_id=order.id).one_or_none()
     if row is None:
         row = FourPxFreight(shop_id=order.shop_id, order_id=order.id)

@@ -61,7 +61,7 @@ def sync_logistics_costs_task():
         result = sync_missing_costs()
         result["after_sale"] = sync_missing_after_sale_costs()
         # 同步完立刻回写日账单金额，避免当天费用金额滞后到次日 03:10
-        result["daily"] = write_daily_expenses(days=14)
+        result["daily"] = write_daily_expenses(days=60)
         return result
 
 
@@ -128,7 +128,8 @@ def sync_fourpx_label_barcodes_task(self, shop_id, parcel_ids):
         return result
 
 
-def sync_pending_fourpx_label_barcodes_task(self):
+@celery.task
+def sync_pending_fourpx_label_barcodes_task():
     """Periodic safety net: fill physical barcodes for pending 4PX parcels."""
     from app.services.fourpx_barcode_sync_service import sync_barcodes
 

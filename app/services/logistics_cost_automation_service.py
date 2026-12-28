@@ -89,7 +89,11 @@ def _candidate_orders(shop_id, limit):
     fresh_cutoff = datetime.utcnow() - min_age
     candidates = []
     for order in orders:
-        if order.id in costs:
+        existing_cost = costs.get(order.id)
+        if existing_cost is not None and not (
+            (existing_cost.shipping_source or "manual") == "4px"
+            and float(existing_cost.shipping_cost or 0) <= 0
+        ):
             continue
         # 出库不满 N 小时且还没查到费用：先跳过，等 4PX 出账后再查
         if order.id not in freight_ids and order.shipped_at and order.shipped_at > fresh_cutoff:
@@ -123,12 +127,12 @@ def sync_missing_costs(shop_id=None, limit=None):
         for order in candidates:
             try:
                 freight = existing_freight.get(order.id)
-                if freight is None or freight.total_fee is None:
+                if freight is None or freight.total_fee is None or float(freight.total_fee or 0) <= 0:
                     data = sync_order_freight(order.id)
                     summary["synced"] += 1
                     freight = db.session.get(FourPxFreight, data["id"]) if data.get("id") else \
                         FourPxFreight.query.filter_by(order_id=order.id).one_or_none()
-                if freight is None or freight.total_fee is None:
+                if freight is None or freight.total_fee is None or float(freight.total_fee or 0) <= 0:
                     record_failure(shop.id, order.id, "4PX 尚未出账")
                     summary["failed"] += 1
                     continue
@@ -226,7 +230,7 @@ def _daily_total(shop_id, day):
     return total.quantize(Decimal("0.01"))
 
 
-def write_daily_expenses(days=14, shop_id=None, today=None):
+def write_daily_expenses(days=60, shop_id=None, today=None):
     """按订单日期自动写/更新物流费日账单，一天一条；人工填过的不动。"""
     if not current_app.config.get("LOGISTICS_COST_AUTO", True):
         return {"enabled": False, "created": 0, "updated": 0, "skipped": 0}
@@ -245,7 +249,7 @@ def write_daily_expenses(days=14, shop_id=None, today=None):
                 Expense.expense_date == day).all()
             manual = [row for row in existing if row.description != marker]
             auto = next((row for row in existing if row.description == marker), None)
-            if manual:
+            if manual and auto is None:
                 summary["skipped"] += 1
                 continue
             if total <= 0:
