@@ -268,10 +268,10 @@ def _phone_model_sort(variant_title, title):
         return (2, 0, 0, (variant_title or title or "").casefold())
     generation = int(match.group(1) or match.group(3) or 0)
     tier = re.sub(r"\s+", " ", (match.group(2) or match.group(4) or "").lower()).strip()
-    # Group by phone generation first (18 Pro + 18 Pro Max together, then 17,
-    # then 16...), then model tier within that generation. Color is a separate
-    # higher-priority sort key in _category_line_sort_key.
-    group = 0 if tier == "pro" else 1 if tier == "pro max" else 2
+    # Group by phone generation first, then model tier within that generation:
+    # Pro Max before Pro, then other models. Color is a separate higher-priority
+    # sort key in _category_line_sort_key.
+    group = 0 if tier == "pro max" else 1 if tier == "pro" else 2
     return (-generation, group, -MODEL_TIER.get(tier, 1), (variant_title or title or "").casefold())
 
 
