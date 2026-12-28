@@ -61,7 +61,7 @@ def sync_logistics_costs_task():
         result = sync_missing_costs()
         result["after_sale"] = sync_missing_after_sale_costs()
         # 同步完立刻回写日账单金额，避免当天费用金额滞后到次日 03:10
-        result["daily"] = write_daily_expenses(days=60)
+        result["daily"] = write_daily_expenses(days=14)
         return result
 
 

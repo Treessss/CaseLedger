@@ -51,25 +51,30 @@ def _ensure_worker_user():
 def _freight_order_ids(order_ids):
     if not order_ids:
         return {}
-    return {row.order_id: row for row in FourPxFreight.query.filter(
-        FourPxFreight.order_id.in_(order_ids)).all()}
+    return {row.order_id: row for row in db.session.query(
+        FourPxFreight.order_id, FourPxFreight.total_fee,
+    ).filter(FourPxFreight.order_id.in_(order_ids)).all()}
 
 
 def _cost_order_ids(order_ids):
     if not order_ids:
         return {}
-    rows = OrderCost.query.filter(OrderCost.order_id.in_(order_ids)).all()
+    rows = db.session.query(
+        OrderCost.id, OrderCost.order_id, OrderCost.shipping_cost, OrderCost.shipping_source,
+    ).filter(OrderCost.order_id.in_(order_ids)).all()
     result = {}
     for row in rows:
         current = result.get(row.order_id)
-        if current is None or float(row.shipping_cost or 0) > 0:
+        if current is None or (float(row.shipping_cost or 0) > 0 and float(current.shipping_cost or 0) <= 0):
             result[row.order_id] = row
     return result
 
 
 def _candidate_orders(shop_id, limit):
     start, _ = _order_day_range(_cutover())
-    query = Order.query.filter(
+    query = db.session.query(
+        Order.id, Order.order_number, Order.order_date, Order.shipped_at,
+    ).filter(
         Order.shop_id == shop_id,
         Order.order_date >= start,
         Order.warehouse_status.in_(("shipped", "legacy_unverified", "legacy_partial_unverified")),
