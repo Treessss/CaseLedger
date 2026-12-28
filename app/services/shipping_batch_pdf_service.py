@@ -254,25 +254,25 @@ def _has_duplicate_variant(items):
 
 
 def _category_line_sort_key(job):
-    """Single-item orders first, then group Pro / Pro Max, newest model first."""
-    return (0 if job.get("single_item") else 1, *job.get("model_sort", (2, 0, 0, "")))
+    """Single-item orders first, then color, then phone generation/model."""
+    return (0 if job.get("single_item") else 1, job.get("color_sort", ""),
+            *job.get("model_sort", (2, 0, 0, "")))
 
 
 def _phone_model_sort(variant_title, title):
-    from app.services.purchase_service import MODEL_TIER, PHONE_MODEL_RE, _color_name
+    from app.services.purchase_service import MODEL_TIER, PHONE_MODEL_RE
 
     raw = " / ".join(part for part in (variant_title, title) if part)
-    # Color is the third ordering priority, after single/multi and model.
-    color = _color_name(variant_title or title or "").casefold()
     match = PHONE_MODEL_RE.search(raw)
     if not match:
-        return (2, 0, 0, color, (variant_title or title or "").casefold())
+        return (2, 0, 0, (variant_title or title or "").casefold())
     generation = int(match.group(1) or match.group(3) or 0)
     tier = re.sub(r"\s+", " ", (match.group(2) or match.group(4) or "").lower()).strip()
     # Group by phone generation first (18 Pro + 18 Pro Max together, then 17,
-    # then 16...), then model tier, then color within that model.
+    # then 16...), then model tier within that generation. Color is a separate
+    # higher-priority sort key in _category_line_sort_key.
     group = 0 if tier == "pro" else 1 if tier == "pro max" else 2
-    return (-generation, group, -MODEL_TIER.get(tier, 1), color, (variant_title or title or "").casefold())
+    return (-generation, group, -MODEL_TIER.get(tier, 1), (variant_title or title or "").casefold())
 
 
 def _predeclared_category_plan(shop_id, raw_day, raw_start_time="07:00"):
@@ -372,6 +372,7 @@ def _predeclared_category_plan(shop_id, raw_day, raw_start_time="07:00"):
             invalid_records.append(f"订单 {ref}（4PX {tracking}）：{carrier_error}")
             continue
         single_item = False
+        color_sort = ""
         model_sort = (2, 0, 0, "")
         if len(matches) != 1:
             category = "未匹配本地订单" if not matches else "多个本地订单匹配"
@@ -388,6 +389,7 @@ def _predeclared_category_plan(shop_id, raw_day, raw_start_time="07:00"):
                 totals[title] += max(int(item.quantity or 0), 0)
                 chosen_items.setdefault(title, item)
             single_item = len(positive_items) == 1
+            color_sort = ""
             model_sort = (2, 0, 0, "")
             if not totals:
                 category = "订单无商品明细"
@@ -399,12 +401,15 @@ def _predeclared_category_plan(shop_id, raw_day, raw_start_time="07:00"):
                 item = chosen_items.get(raw_title)
                 category = (name_by_pid.get(getattr(item, "shopify_product_id", None))
                             or name_by_title.get(raw_title) or raw_title)
+                from app.services.purchase_service import _color_name
+                color_sort = _color_name(getattr(item, "variant_title", "") or getattr(item, "title", "")).casefold()
                 model_sort = _phone_model_sort(getattr(item, "variant_title", ""), getattr(item, "title", ""))
                 if duplicate_variant:
                     category = "其他"
         jobs[tracking] = {"tracking": tracking, "category": category,
                           "order_number": order_number, "ref": ref,
                           "single_item": single_item,
+                          "color_sort": color_sort,
                           "model_sort": model_sort,
                           "product_code": str(info.get("logistics_product_code") or "").strip(),
                           "barcode": str(info.get("logistics_channel_no") or "").strip() or tracking}
