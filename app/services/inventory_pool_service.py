@@ -499,7 +499,7 @@ def build_pool_plan(shop_id, *, include_order_ids=(), exclude_purchase_id=None,
             respect_procurement_exclusion=respect_procurement_exclusion,
         )
     ttl = float(current_app.config.get("INVENTORY_POOL_CACHE_TTL", 15.0) or 0)
-    stale_ttl = float(current_app.config.get("INVENTORY_POOL_CACHE_STALE_TTL", 60.0) or ttl)
+    stale_ttl = float(current_app.config.get("INVENTORY_POOL_CACHE_STALE_TTL", 300.0) or ttl)
     if ttl <= 0:
         return _build_pool_plan_uncached(
             shop_id, include_order_ids=include_order_ids,

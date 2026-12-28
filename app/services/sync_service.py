@@ -372,15 +372,24 @@ def reconcile_fulfillment_status(payload=None):
             checked = 0
             updated = 0
             for chunk in _chunks(list(statuses.keys())):
-                orders = Order.query.filter(
+                # Only three columns are needed. Loading ~13k full Order ORM
+                # objects (including large JSON addresses/fulfillments) made
+                # this periodic task noticeably heavier on the web database.
+                rows = db.session.query(
+                    Order.id, Order.shopify_order_id, Order.fulfillment_status,
+                ).filter(
                     Order.shop_id == shop.id, Order.shopify_order_id.in_(chunk)
                 ).all()
-                for order in orders:
+                updates = {}
+                for order in rows:
                     checked += 1
                     remote = statuses.get(order.shopify_order_id)
                     if remote and order.fulfillment_status != remote:
-                        order.fulfillment_status = remote
-                        updated += 1
+                        updates.setdefault(remote, []).append(order.id)
+                for remote, order_ids in updates.items():
+                    updated += Order.query.filter(Order.id.in_(order_ids)).update(
+                        {Order.fulfillment_status: remote}, synchronize_session=False,
+                    )
 
             db.session.commit()
             entry.update({"checked": checked, "updated": updated})
