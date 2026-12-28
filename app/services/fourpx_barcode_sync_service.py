@@ -32,7 +32,7 @@ def enqueue_barcode_sync(shop_id, tracking_numbers):
         current_app.logger.exception("Unable to queue 4PX physical barcode registration for shop %s", shop_id)
 
 
-def sync_barcodes(shop_id, parcel_ids=None, *, client_factory=FourPxClient):
+def sync_barcodes(shop_id, parcel_ids=None, *, limit=None, missing_only=False, client_factory=FourPxClient):
     """Trusted internal task/backfill. Only fill pending same-shop 4PX parcels."""
     shop = db.session.get(Shop, shop_id)
     if shop is None:
@@ -48,6 +48,11 @@ def sync_barcodes(shop_id, parcel_ids=None, *, client_factory=FourPxClient):
     )
     if parcel_ids is not None:
         query = query.filter(ShippingParcel.id.in_(parcel_ids))
+    if missing_only:
+        query = query.filter(ShippingParcel.label_barcode.is_(None))
+    query = query.order_by(ShippingParcel.id.desc())
+    if limit:
+        query = query.limit(int(limit))
     jobs = [(row.id, row.label_number) for row in query.all()]
     environment = shop.fourpx_environment
     db.session.rollback()  # Release the read transaction before waiting for carrier responses.

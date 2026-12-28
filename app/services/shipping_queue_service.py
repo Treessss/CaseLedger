@@ -133,7 +133,10 @@ def _supplement_scan_barcodes(shop_id, number):
     GV barcode.  Therefore the only safe recovery is to refetch the small set of
     pending labels and then retry the same scan.  This runs only on a miss.
     """
-    if len(number) < 8 or not number.startswith(("GV", "4PX", "OLS")):
+    # Only a printed GV label can be missing from the local barcode map here.
+    # A 4PX tracking number is already the parcel's label_number; a miss for
+    # that form is not fixed by refetching every pending label.
+    if len(number) < 8 or not number.startswith("GV"):
         return
     from app.services.fourpx_barcode_sync_service import sync_after_sale_barcodes, sync_barcodes
     try:
@@ -141,7 +144,12 @@ def _supplement_scan_barcodes(shop_id, number):
     except Exception:  # noqa: BLE001 - fallback must not mask the real scan error
         db.session.rollback()
     try:
-        sync_barcodes(shop_id)
+        # Do not scan every historical pending parcel synchronously: a shop can
+        # have hundreds without barcodes (especially after a label printing
+        # failure), which made one scan miss block for 13–18 seconds. A just
+        # printed label is almost always among the newest parcels; the full
+        # backfill remains available through the explicit sync task.
+        sync_barcodes(shop_id, missing_only=True, limit=20)
     except Exception:  # noqa: BLE001 - fallback must not mask the real scan error
         db.session.rollback()
 
