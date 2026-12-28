@@ -4,6 +4,7 @@ CaseLedger Flask应用启动脚本
 """
 
 import os
+import threading
 from dotenv import load_dotenv
 from app import create_app, db
 from app.models.order import Order
@@ -17,6 +18,33 @@ load_dotenv()
 
 # 创建Flask应用实例
 app = create_app()
+
+
+def _warm_inventory_pool_cache():
+    """Pre-build the read-only pool snapshot in the background after web start.
+
+    The first order-list request otherwise pays the full 7–10 second inventory
+    planning cost.  This is advisory cache warmup; failures must never affect
+    serving requests.
+    """
+    def worker():
+        try:
+            with app.app_context():
+                from app.models import Shop
+                from app.services.inventory_pool_service import build_pool_plan
+                for shop in Shop.query.filter_by(is_active=True).all():
+                    try:
+                        build_pool_plan(shop.id)
+                    except Exception:
+                        app.logger.exception("Inventory pool warmup failed for shop %s", shop.id)
+        except Exception:
+            app.logger.exception("Inventory pool warmup failed")
+
+    threading.Thread(target=worker, name="inventory-pool-warmup", daemon=True).start()
+
+
+if os.environ.get("WARM_INVENTORY_POOL", "1").lower() in ("1", "true", "yes"):
+    _warm_inventory_pool_cache()
 
 
 # 添加shell上下文处理器
