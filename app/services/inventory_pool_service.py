@@ -449,7 +449,45 @@ def _build_pool_plan_uncached(shop_id, *, include_order_ids=(), exclude_purchase
 # receipt, purchase changes) still use live stock checks. TESTING bypasses this
 # so fixture data never leaks between tests.
 _POOL_CACHE = {}
+_POOL_CACHE_LOCKS = {}
+_POOL_CACHE_REFRESHING = set()
 _POOL_CACHE_LOCK = threading.Lock()
+
+
+def _refresh_pool_plan(app, key, shop_id, include_order_ids, exclude_purchase_id,
+                       respect_procurement_exclusion):
+    try:
+        with app.app_context():
+            result = _build_pool_plan_uncached(
+                shop_id, include_order_ids=include_order_ids,
+                exclude_purchase_id=exclude_purchase_id,
+                respect_procurement_exclusion=respect_procurement_exclusion,
+            )
+            with _POOL_CACHE_LOCK:
+                _POOL_CACHE[key] = (time.monotonic(), result)
+    except Exception:  # noqa: BLE001 - a background refresh must not kill the request
+        try:
+            app.logger.exception("Inventory pool cache refresh failed")
+        except Exception:
+            pass
+    finally:
+        with _POOL_CACHE_LOCK:
+            _POOL_CACHE_REFRESHING.discard(key)
+
+
+def _schedule_pool_refresh(key, shop_id, include_order_ids, exclude_purchase_id,
+                           respect_procurement_exclusion):
+    with _POOL_CACHE_LOCK:
+        if key in _POOL_CACHE_REFRESHING:
+            return
+        _POOL_CACHE_REFRESHING.add(key)
+    app = current_app._get_current_object()
+    threading.Thread(
+        target=_refresh_pool_plan,
+        args=(app, key, shop_id, include_order_ids, exclude_purchase_id,
+              respect_procurement_exclusion),
+        daemon=True,
+    ).start()
 
 
 def build_pool_plan(shop_id, *, include_order_ids=(), exclude_purchase_id=None,
@@ -460,7 +498,8 @@ def build_pool_plan(shop_id, *, include_order_ids=(), exclude_purchase_id=None,
             exclude_purchase_id=exclude_purchase_id,
             respect_procurement_exclusion=respect_procurement_exclusion,
         )
-    ttl = float(current_app.config.get("INVENTORY_POOL_CACHE_TTL", 3.0) or 0)
+    ttl = float(current_app.config.get("INVENTORY_POOL_CACHE_TTL", 15.0) or 0)
+    stale_ttl = float(current_app.config.get("INVENTORY_POOL_CACHE_STALE_TTL", 60.0) or ttl)
     if ttl <= 0:
         return _build_pool_plan_uncached(
             shop_id, include_order_ids=include_order_ids,
@@ -472,13 +511,30 @@ def build_pool_plan(shop_id, *, include_order_ids=(), exclude_purchase_id=None,
     now = time.monotonic()
     with _POOL_CACHE_LOCK:
         cached = _POOL_CACHE.get(key)
+    if cached:
+        age = now - cached[0]
+        if age <= ttl:
+            return cached[1]
+        if age <= stale_ttl:
+            # Serve stale immediately and refresh in one background thread.
+            _schedule_pool_refresh(key, shop_id, include_order_ids, exclude_purchase_id,
+                                   respect_procurement_exclusion)
+            return cached[1]
+    # Cold cache / hard expiry: single-flight will make only one request pay
+    # the pool-plan cost; other concurrent requests use the result next.
+    with _POOL_CACHE_LOCK:
+        build_lock = _POOL_CACHE_LOCKS.setdefault(key, threading.Lock())
+    with build_lock:
+        now = time.monotonic()
+        with _POOL_CACHE_LOCK:
+            cached = _POOL_CACHE.get(key)
         if cached and now - cached[0] <= ttl:
             return cached[1]
-    result = _build_pool_plan_uncached(
-        shop_id, include_order_ids=include_order_ids,
-        exclude_purchase_id=exclude_purchase_id,
-        respect_procurement_exclusion=respect_procurement_exclusion,
-    )
-    with _POOL_CACHE_LOCK:
-        _POOL_CACHE[key] = (time.monotonic(), result)
-    return result
+        result = _build_pool_plan_uncached(
+            shop_id, include_order_ids=include_order_ids,
+            exclude_purchase_id=exclude_purchase_id,
+            respect_procurement_exclusion=respect_procurement_exclusion,
+        )
+        with _POOL_CACHE_LOCK:
+            _POOL_CACHE[key] = (time.monotonic(), result)
+        return result
