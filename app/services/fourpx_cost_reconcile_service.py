@@ -116,7 +116,12 @@ def reconcile(args):
     per_page = min(max(int(args.get("per_page") or 20), 1), 100)
     status_filter = str(args.get("status") or "").strip()
 
-    query = Order.query.filter(
+    # Only these four order fields are needed for reconciliation. Loading full
+    # ORM objects for ~15k orders (with their large JSON/text columns) was the
+    # dominant cost of this endpoint (about 8 seconds).
+    order_rows = db.session.query(
+        Order.id, Order.order_number, Order.order_date, Order.warehouse_status,
+    ).filter(
         Order.shop_id == shop_id,
         Order.warehouse_status.in_(("shipped", "legacy_unverified", "legacy_partial_unverified")),
         Order.order_date >= datetime.combine(start, time.min),
@@ -124,12 +129,39 @@ def reconcile(args):
     )
     search = str(args.get("search") or "").strip().lstrip("#")
     if search:
-        query = query.filter(Order.order_number.ilike(f"%{search}%"))
-    orders = query.order_by(Order.order_date.desc(), Order.id.desc()).all()
-    order_ids = [order.id for order in orders]
-    tracking, freights, costs = _tracking_map(order_ids), _freight_map(order_ids), _cost_map(order_ids)
+        order_rows = order_rows.filter(Order.order_number.ilike(f"%{search}%"))
+    order_rows = order_rows.order_by(Order.order_date.desc(), Order.id.desc()).all()
+    order_ids = [row.id for row in order_rows]
+    # Column-only joins avoid hydrating the full Order/ShippingParcel/
+    # FourPxFreight/OrderCost models for every row.
+    tracking_query = db.session.query(
+        ShippingParcel.order_id, ShippingParcel.label_number,
+    ).filter(
+        ShippingParcel.order_id.in_(order_ids),
+        or_(ShippingParcel.source == "4px", ShippingParcel.label_number.ilike("4PX%")),
+    ).order_by(ShippingParcel.id)
+    tracking_rows = tracking_query.all() if order_ids else []
+    tracking = {}
+    for row in tracking_rows:
+        tracking.setdefault(row.order_id, []).append(row.label_number)
+    freight_rows = db.session.query(
+        FourPxFreight.order_id, FourPxFreight.total_fee, FourPxFreight.currency,
+        FourPxFreight.tracking_number, FourPxFreight.billed_at,
+    ).filter(FourPxFreight.order_id.in_(order_ids)).all() if order_ids else []
+    freights = {row.order_id: row for row in freight_rows}
+    cost_rows = db.session.query(
+        OrderCost.id, OrderCost.order_id, OrderCost.shipping_cost,
+        OrderCost.shipping_source, OrderCost.status,
+    ).filter(OrderCost.order_id.in_(order_ids)).all() if order_ids else []
+    costs = {}
+    for row in cost_rows:
+        current = costs.get(row.order_id)
+        if (current is None
+                or (float(row.shipping_cost or 0) > 0 and float(current.shipping_cost or 0) <= 0)
+                or row.id > current.id):
+            costs[row.order_id] = row
     rows = [_classify(order, tracking.get(order.id), freights.get(order.id), costs.get(order.id))
-            for order in orders]
+            for order in order_rows]
     counts = {}
     for row in rows:
         counts[row["status"]] = counts.get(row["status"], 0) + 1
