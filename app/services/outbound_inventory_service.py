@@ -1,8 +1,12 @@
 """Quantity-only shared inventory. Readiness never assigns goods to an order."""
 import re
+import threading
+import time
 from collections import Counter
 from json import dumps
 from collections import defaultdict
+
+from flask import current_app
 
 from app import db
 from app.models import OrderItem, Product
@@ -41,6 +45,33 @@ def _compatible_signature(item):
     return str(item.shopify_product_id), bool(match.group(2)), options
 
 
+_PHYSICAL_CONTEXT_CACHE = {}
+_PHYSICAL_CONTEXT_CACHE_LOCK = threading.Lock()
+
+
+def _physical_context_cached(shop_id, keys):
+    ttl = float(current_app.config.get("PHYSICAL_CONTEXT_CACHE_TTL", 5.0) or 0)
+    if ttl <= 0 or current_app.config.get("TESTING"):
+        return None
+    key = (int(shop_id), tuple(sorted(keys)))
+    with _PHYSICAL_CONTEXT_CACHE_LOCK:
+        cached = _PHYSICAL_CONTEXT_CACHE.get(key)
+    if cached and time.monotonic() - cached[0] <= ttl:
+        return cached[1]
+    return None
+
+
+def _store_physical_context(shop_id, keys, result):
+    ttl = float(current_app.config.get("PHYSICAL_CONTEXT_CACHE_TTL", 5.0) or 0)
+    if ttl <= 0 or current_app.config.get("TESTING"):
+        return
+    key = (int(shop_id), tuple(sorted(keys)))
+    with _PHYSICAL_CONTEXT_CACHE_LOCK:
+        if len(_PHYSICAL_CONTEXT_CACHE) > 1024:
+            _PHYSICAL_CONTEXT_CACHE.clear()
+        _PHYSICAL_CONTEXT_CACHE[key] = (time.monotonic(), result)
+
+
 def physical_context(records):
     """One live stock read for a page of records, without a whole-shop forecast."""
     records = list(records)
@@ -72,11 +103,16 @@ def physical_context(records):
     keys = {getattr(item, 'group_key', None) or _key(item) for item in lines}
     for item in lines:
         keys.update(signatures.get(_compatible_signature(item), ()))
+    cached = _physical_context_cached(shop_id, keys)
+    if cached is not None:
+        return cached
     rows = physical_stock_rows(shop_id, keys, seed_items=[{
         'group_key': getattr(item, 'group_key', None) or _key(item),
         'shopify_product_id': item.shopify_product_id, 'title': item.title,
         'variant_title': item.variant_title, 'sku': item.sku} for item in lines])
-    return {'rows': rows, 'metadata': metadata, 'compatible_keys': signatures}
+    result = {'rows': rows, 'metadata': metadata, 'compatible_keys': signatures}
+    _store_physical_context(shop_id, keys, result)
+    return result
 
 
 def quantity_plan(record, *, rows=None, metadata=None, allow_partial=False, compatible_keys=None):

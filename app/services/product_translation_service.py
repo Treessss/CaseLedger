@@ -1,6 +1,6 @@
 """Shop-scoped catalog naming and non-destructive display projection."""
 
-from flask import g, has_request_context, request
+from flask import current_app, g, has_request_context, request
 import re
 from sqlalchemy import and_, case, func, literal, or_
 
@@ -8,10 +8,25 @@ from app import db
 from app.models import AfterSale, AfterSaleItem, Order, OrderItem, Product, ProductNaming, ProductTranslation
 from app.services.shipping_queue_service import _shop_id
 from app.utils.errors import ValidationError
+import threading
+import time
 
 
 class DisplayNames(dict):
     identities = None
+
+
+_PRODUCT_LIST_CACHE = {}
+_PRODUCT_LIST_CACHE_LOCK = threading.Lock()
+
+
+def invalidate_product_list_cache(shop_id=None):
+    with _PRODUCT_LIST_CACHE_LOCK:
+        if shop_id is None:
+            _PRODUCT_LIST_CACHE.clear()
+        else:
+            for key in [key for key in _PRODUCT_LIST_CACHE if key[0] == int(shop_id)]:
+                _PRODUCT_LIST_CACHE.pop(key, None)
 
 
 def _names(shop_ids):
@@ -229,6 +244,13 @@ def list_products(args):
         per_page = min(100, max(1, int(args.get("per_page", 20))))
     except (ValueError, TypeError) as exc:
         raise ValidationError("分页参数不正确") from exc
+    cache_key = (shop_id, search, bool(mapped_only), page, per_page)
+    ttl = float(current_app.config.get("PRODUCT_LIST_CACHE_TTL", 30.0) or 0)
+    if ttl > 0 and not current_app.config.get("TESTING"):
+        with _PRODUCT_LIST_CACHE_LOCK:
+            cached = _PRODUCT_LIST_CACHE.get(cache_key)
+        if cached and time.monotonic() - cached[0] <= ttl:
+            return cached[1]
     selected, total = _catalog_titles(shop_id, search, names, mapped_only, page=page, per_page=per_page)
     rows = []
     for (pid, title), source in _catalog(shop_id, selected).items() if selected else []:
@@ -242,11 +264,18 @@ def list_products(args):
                      "display_title": chinese_title or title, "image_url": source["image_url"],
                      "variant_count": len(source["variants"]), "colors": colors, "mapped": mapped})
     rows.sort(key=lambda row: row["original_title"].casefold())
-    return {"items": rows, "pagination": {"total": total, "page": page, "per_page": per_page}}
+    result = {"items": rows, "pagination": {"total": total, "page": page, "per_page": per_page}}
+    if ttl > 0 and not current_app.config.get("TESTING"):
+        with _PRODUCT_LIST_CACHE_LOCK:
+            if len(_PRODUCT_LIST_CACHE) > 512:
+                _PRODUCT_LIST_CACHE.clear()
+            _PRODUCT_LIST_CACHE[cache_key] = (time.monotonic(), result)
+    return result
 
 
 def save_names(payload):
     shop_id = _shop_id(payload.get("shop_id"))
+    invalidate_product_list_cache(shop_id)
     title = payload.get("original_title")
     if not isinstance(title, str):
         raise ValidationError("请选择当前店铺已有商品")
