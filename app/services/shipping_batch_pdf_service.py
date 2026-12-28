@@ -268,11 +268,11 @@ def _phone_model_sort(variant_title, title):
         return (2, 0, 0, (variant_title or title or "").casefold())
     generation = int(match.group(1) or match.group(3) or 0)
     tier = re.sub(r"\s+", " ", (match.group(2) or match.group(4) or "").lower()).strip()
-    # Group by phone generation first, then model tier within that generation:
-    # Pro Max before Pro, then other models. Color is a separate higher-priority
-    # sort key in _category_line_sort_key.
+    # Group model family first: all Pro Max together, then all Pro, then other
+    # models; within each family sort generations newest first. Color remains a
+    # separate higher-priority key in _category_line_sort_key.
     group = 0 if tier == "pro max" else 1 if tier == "pro" else 2
-    return (-generation, group, -MODEL_TIER.get(tier, 1), (variant_title or title or "").casefold())
+    return (group, -generation, -MODEL_TIER.get(tier, 1), (variant_title or title or "").casefold())
 
 
 def _predeclared_category_plan(shop_id, raw_day, raw_start_time="07:00"):
