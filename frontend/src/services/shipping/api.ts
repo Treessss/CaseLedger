@@ -129,8 +129,16 @@ export interface FourPxProductCategory {
   order_numbers: string[];
 }
 
+export interface FourPxSplitVariant {
+  variant_key: string;
+  variant: string;
+  order_count: number;
+  label_count: number;
+  order_numbers: string[];
+}
+
 export async function listFourPxProductCategories(shopId: number, date: string, startTime = '07:00') {
-  return request<{success: boolean; data: {total_labels: number; categories: FourPxProductCategory[]}}>(
+  return request<{success: boolean; data: {total_labels: number; categories: FourPxProductCategory[]; split_variants?: FourPxSplitVariant[]}}>(
     '/api/shipping/4px/categories', {
       method: 'GET', params: { shop_id: shopId, date, start_time: startTime }, timeout: 120000,
     },
@@ -149,9 +157,11 @@ export interface FourPxCategoryJob {
   warnings?: { tracking: string; order_number?: string | null; error: string }[];
 }
 
-export async function startFourPxProductCategoriesJob(shopId: number, date: string, startTime = '07:00') {
+export async function startFourPxProductCategoriesJob(
+  shopId: number, date: string, startTime = '07:00', variantKey?: string,
+) {
   return request<{success: boolean; data: {job_id: string}}>('/api/shipping/4px/categories/jobs', {
-    method: 'POST', data: { shop_id: shopId, date, start_time: startTime },
+    method: 'POST', data: { shop_id: shopId, date, start_time: startTime, variant_key: variantKey },
   });
 }
 

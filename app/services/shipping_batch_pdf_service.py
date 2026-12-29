@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import defaultdict
 from io import BytesIO
 import re
+import hashlib
 import zipfile
 from time import sleep, monotonic
 import threading
@@ -27,6 +28,7 @@ from app.utils.order_lines import is_tip_line
 MAX_LABEL_BYTES = 8 * 1024 * 1024
 MAX_BATCH_BYTES = 100 * 1024 * 1024
 MAX_BATCH_PAGES = 1000
+SPLIT_VARIANT_ORDER_THRESHOLD = 15  # >15 single-unit orders: separate variant PDF
 _PLAN_CACHE = {}
 _PLAN_CACHE_TTL = 300
 _PLAN_CACHE_LOCK = threading.Lock()
@@ -372,6 +374,8 @@ def _predeclared_category_plan(shop_id, raw_day, raw_start_time="07:00"):
             invalid_records.append(f"订单 {ref}（4PX {tracking}）：{carrier_error}")
             continue
         single_item = False
+        one_unit = False
+        variant_title = ""
         color_sort = ""
         model_sort = (2, 0, 0, "")
         if len(matches) != 1:
@@ -389,6 +393,8 @@ def _predeclared_category_plan(shop_id, raw_day, raw_start_time="07:00"):
                 totals[title] += max(int(item.quantity or 0), 0)
                 chosen_items.setdefault(title, item)
             single_item = len(positive_items) == 1
+            one_unit = single_item and sum(max(int(item.quantity or 0), 0) for item in positive_items) == 1
+            variant_title = ""
             color_sort = ""
             model_sort = (2, 0, 0, "")
             if not totals:
@@ -402,6 +408,7 @@ def _predeclared_category_plan(shop_id, raw_day, raw_start_time="07:00"):
                 category = (name_by_pid.get(getattr(item, "shopify_product_id", None))
                             or name_by_title.get(raw_title) or raw_title)
                 from app.services.purchase_service import _color_name
+                variant_title = str(getattr(item, "variant_title", "") or getattr(item, "title", "")).strip()
                 color_sort = _color_name(getattr(item, "variant_title", "") or getattr(item, "title", "")).casefold()
                 model_sort = _phone_model_sort(getattr(item, "variant_title", ""), getattr(item, "title", ""))
                 if duplicate_variant:
@@ -409,14 +416,49 @@ def _predeclared_category_plan(shop_id, raw_day, raw_start_time="07:00"):
         jobs[tracking] = {"tracking": tracking, "category": category,
                           "order_number": order_number, "ref": ref,
                           "single_item": single_item,
+                          "one_unit": one_unit,
+                          "variant_title": variant_title,
                           "color_sort": color_sort,
                           "model_sort": model_sort,
                           "product_code": str(info.get("logistics_product_code") or "").strip(),
                           "barcode": str(info.get("logistics_channel_no") or "").strip() or tracking}
     if invalid_records:
         raise ValidationError("以下订单无法生成面单，请先处理：" + "；".join(invalid_records[:10]))
+    # Single-unit orders of one exact color+model variant are split out into
+    # their own PDFs only when the variant has more than 15 orders. Smaller
+    # variants stay in the combined-by-product PDF using the previous rules.
+    variant_buckets = defaultdict(list)
+    for job in jobs.values():
+        if job.get("one_unit"):
+            variant_buckets[(job.get("color_sort", ""), job.get("variant_title", "").casefold(),
+                             job.get("model_sort", (2, 0, 0, "")))].append(job)
+    split_groups = []
+    split_trackings = set()
+    for key, items in variant_buckets.items():
+        order_count = len({row["order_number"] for row in items if row["order_number"]})
+        if order_count <= SPLIT_VARIANT_ORDER_THRESHOLD:
+            continue
+        items.sort(key=lambda row: (
+            _category_line_sort_key(row),
+            _order_number_sort_key(row["order_number"] or row["ref"]),
+        ))
+        variant = items[0].get("variant_title") or items[0].get("category") or "未命名变体"
+        split_groups.append({
+            "key": hashlib.sha1(repr(key).encode("utf-8")).hexdigest()[:16],
+            "variant": variant,
+            "jobs": items,
+            "order_count": order_count,
+            "label_count": len(items),
+        })
+        split_trackings.update(row["tracking"] for row in items)
+    split_groups.sort(key=lambda group: (
+        _category_line_sort_key(group["jobs"][0]), group["variant"].casefold(),
+    ))
+
     groups = defaultdict(list)
     for job in jobs.values():
+        if job["tracking"] in split_trackings:
+            continue
         groups[job["category"]].append(job)
     for category_items in groups.values():
         category_items.sort(key=lambda row: (
@@ -446,7 +488,7 @@ def _predeclared_category_plan(shop_id, raw_day, raw_start_time="07:00"):
     ))
     return {"date": day.isoformat(), "shop_id": shop_id,
             "start_time": start_clock.strftime("%H:%M"), "end_time": end.astimezone(ZoneInfo("Asia/Shanghai")).strftime("%H:%M"),
-            "groups": ordered_groups}
+            "groups": ordered_groups, "split_groups": split_groups}
 
 
 def list_predeclared_categories(raw_shop_id, raw_day, start_time="07:00"):
@@ -460,10 +502,21 @@ def list_predeclared_categories(raw_shop_id, raw_day, start_time="07:00"):
             "label_count": len(jobs),
             "order_numbers": sorted(order_numbers, key=_order_number_sort_key),
         })
+    split_variants = []
+    for group in plan.get("split_groups", []):
+        order_numbers = {row["order_number"] for row in group["jobs"] if row["order_number"]}
+        split_variants.append({
+            "variant_key": group["key"],
+            "variant": group["variant"],
+            "order_count": group["order_count"],
+            "label_count": group["label_count"],
+            "order_numbers": sorted(order_numbers, key=_order_number_sort_key),
+        })
     return {"date": plan["date"], "shop_id": plan["shop_id"],
             "start_time": plan.get("start_time"), "end_time": plan.get("end_time"),
-            "total_labels": sum(row["label_count"] for row in categories),
-            "categories": categories}
+            "total_labels": sum(row["label_count"] for row in categories) + sum(row["label_count"] for row in split_variants),
+            "categories": categories,
+            "split_variants": split_variants}
 
 
 def _category_separator_page(title, page_size=None):
@@ -491,7 +544,7 @@ def _category_separator_page(title, page_size=None):
     return PdfReader(BytesIO(buffer.getvalue()), strict=False).pages[0]
 
 
-def build_categories_pdf(raw_shop_id, raw_day, *, start_time="07:00", download_pdf=_download_pdf, progress=None):
+def build_categories_pdf(raw_shop_id, raw_day, *, start_time="07:00", variant_key=None, download_pdf=_download_pdf, progress=None):
     """One merged PDF: [category title page + labels] for every category.
 
     Small categories (<= 5 orders) are placed last. All labels for a day are
@@ -512,10 +565,20 @@ def build_categories_pdf(raw_shop_id, raw_day, *, start_time="07:00", download_p
         category, jobs = item
         return (category == "其他", -len(jobs), str(category).casefold())
 
-    ordered_groups = sorted(plan["groups"].items(), key=category_order)
+    if variant_key:
+        split_group = next((group for group in plan.get("split_groups", [])
+                            if group["key"] == str(variant_key)), None)
+        if split_group is None:
+            raise ValidationError("该单独拆分变体不存在或已变化，请重新查询产品分类")
+        ordered_groups = [(split_group["variant"], split_group["jobs"])]
+        filename = f"4px-labels-{plan['date']}-{split_group['key']}.pdf"
+    else:
+        ordered_groups = sorted(plan["groups"].items(), key=category_order)
+        filename = f"4px-labels-{plan['date']}-by-product.pdf"
     jobs = [job for _, items in ordered_groups for job in items]
     if not jobs:
-        raise ValidationError("该日期没有可下载的 4PX 预申报面单")
+        raise ValidationError("该日期没有可下载的 4PX 预申报面单" if not variant_key
+                              else "该单独拆分变体没有可用面单")
 
     if progress:
         progress("正在获取 4PX 面单", 0, len(jobs))
@@ -552,7 +615,7 @@ def build_categories_pdf(raw_shop_id, raw_day, *, start_time="07:00", download_p
     writer.write(output)
     if progress:
         progress("生成完成", 1, 1)
-    return output.getvalue(), f"4px-labels-{plan['date']}-by-product.pdf"
+    return output.getvalue(), filename
 
 
 def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf, progress=None):

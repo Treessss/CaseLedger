@@ -12,6 +12,7 @@ import {
   listFourPxProductCategories,
   startFourPxProductCategoriesJob,
   type FourPxProductCategory,
+  type FourPxSplitVariant,
 } from '@/services/shipping';
 
 const LabelDownload: React.FC = () => {
@@ -20,6 +21,8 @@ const LabelDownload: React.FC = () => {
   const [date, setDate] = useState<string | undefined>(() => getCurrentBeijingTime('YYYY-MM-DD'));
   const [startTime, setStartTime] = useState('07:00');
   const [categories, setCategories] = useState<FourPxProductCategory[]>([]);
+  const [splitVariants, setSplitVariants] = useState<FourPxSplitVariant[]>([]);
+  const [downloadingVariant, setDownloadingVariant] = useState<string | null>(null);
   const [totalLabels, setTotalLabels] = useState(0);
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -43,16 +46,19 @@ const LabelDownload: React.FC = () => {
     try {
       const response = await listFourPxProductCategories(shopId, date, startTime);
       setCategories(response.data.categories);
+      setSplitVariants(response.data.split_variants || []);
       setTotalLabels(response.data.total_labels);
-      message.success(`共 ${response.data.total_labels} 张面单，${response.data.categories.length} 个产品分类`);
+      const splitCount = (response.data.split_variants || []).length;
+      message.success(`共 ${response.data.total_labels} 张面单，${response.data.categories.length} 个产品分类${splitCount ? `，${splitCount} 个变体单独拆分` : ''}`);
     } catch (error) {
       message.error(getErrorMessage(error, '查询 4PX 产品分类失败'), 8);
     } finally { setLoading(false); }
   };
 
-  const download = async () => {
+  const download = async (variantKey?: string) => {
     if (!shopId || !date || downloading) return;
     setDownloading(true);
+    setDownloadingVariant(variantKey || null);
     setJobPhase('正在创建生成任务');
     setJobProgress(0);
     setJobDone(0);
@@ -60,7 +66,7 @@ const LabelDownload: React.FC = () => {
     setJobWarnings([]);
     message.loading({ key: 'category-pdf', content: '已开始生成面单 PDF，请查看下方进度…', duration: 0 });
     try {
-      const started = await startFourPxProductCategoriesJob(shopId, date, startTime);
+      const started = await startFourPxProductCategoriesJob(shopId, date, startTime, variantKey);
       const jobId = started.data.job_id;
       // Poll until the background generator finishes. This keeps the HTTP
       // request small and gives the operator a real progress percentage.
@@ -79,7 +85,11 @@ const LabelDownload: React.FC = () => {
           // Axios; this avoids the long-lived XHR/network-error path entirely.
           const link = document.createElement('a');
           link.href = job.download_url || `/api/shipping/4px/categories/jobs/${jobId}/pdf`;
-          link.download = `4px-labels-${date}-by-product.pdf`;
+          const variantLabel = splitVariants.find((item) => item.variant_key === variantKey)?.variant;
+          const safeVariant = (variantLabel || variantKey || '').replace(/[\\/:*?"<>|]+/g, '-');
+          link.download = variantKey && safeVariant
+            ? `4px-labels-${date}-${safeVariant}.pdf`
+            : `4px-labels-${date}-by-product.pdf`;
           document.body.appendChild(link);
           link.click();
           link.remove();
@@ -87,7 +97,7 @@ const LabelDownload: React.FC = () => {
         }
       }
       message.destroy('category-pdf');
-      message.success('已下载按产品分类的合并 PDF');
+      message.success(variantKey ? '已下载该变体的单独 PDF' : '已下载按产品分类的合并 PDF');
     } catch (error) {
       message.destroy('category-pdf');
       let detail = getErrorMessage(error, '下载分类面单失败，请核对日期');
@@ -96,7 +106,7 @@ const LabelDownload: React.FC = () => {
         try { detail = (JSON.parse(await body.text()) as { message?: string }).message || detail; } catch { /* use fallback */ }
       }
       message.error(detail, 8);
-    } finally { setDownloading(false); }
+    } finally { setDownloading(false); setDownloadingVariant(null); }
   };
 
   return <PageContainer title="4PX 面单分类下载" subTitle="按预申报日期汇总，按产品分类合并成一个 PDF">
@@ -106,14 +116,14 @@ const LabelDownload: React.FC = () => {
           <DatePicker value={date ? dayjs(date) : null} allowClear={false}
             onChange={(_, value) => {
               setDate(typeof value === 'string' ? value : undefined);
-              setCategories([]); setTotalLabels(0);
+              setCategories([]); setSplitVariants([]); setTotalLabels(0);
             }} />
           <Typography.Text type="secondary">开始时间</Typography.Text>
           <TimePicker value={dayjs(`2000-01-01T${startTime}:00`)} format="HH:mm" minuteStep={1}
             allowClear={false}
             onChange={(value) => {
               setStartTime(value ? value.format('HH:mm') : '07:00');
-              setCategories([]); setTotalLabels(0);
+              setCategories([]); setSplitVariants([]); setTotalLabels(0);
             }} />
           <Button loading={loading} disabled={!date || loading} onClick={() => void load()}>
             {loading ? `查询中 ${elapsed}s` : '查询产品分类'}
@@ -137,7 +147,7 @@ const LabelDownload: React.FC = () => {
         <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
           读取所选北京时间日期的全部 4PX 预申报面单。一个订单有多个商品时取数量最多的产品；每张面单只归入一个分类。
           分类名优先使用系统中配置的中文产品名；同一产品会先插入一张名称页，再放该产品的面单。
-          订单数 ≤5 的产品合并为“其他”，排在最后，不再单独插入产品名称页。CF 售后补发面单不参与。开始时间默认 07:00，可手动调整；查询截止当天 23:59，若为当天则截止当前时间。
+          订单数 ≤5 的产品合并为“其他”，排在最后，不再单独插入产品名称页。单商品订单中，同颜色+同具体型号的变体每天超过 15 单时，自动从合并 PDF 移出并单独生成 PDF；不超过 15 单的变体仍按原逻辑放在合并 PDF。CF 售后补发面单不参与。开始时间默认 07:00，可手动调整；查询截止当天 23:59，若为当天则截止当前时间。
         </Typography.Paragraph>
       </Card>
       {!!categories.length && <Card style={{ marginTop: 16 }}>
@@ -147,6 +157,24 @@ const LabelDownload: React.FC = () => {
             { title: '订单数', dataIndex: 'order_count', width: 100 },
             { title: '面单数', dataIndex: 'label_count', width: 100 },
             { title: '订单号', dataIndex: 'order_numbers', render: (values: string[]) => values.join('、') },
+          ]} />
+      </Card>}
+      {!!splitVariants.length && <Card style={{ marginTop: 16 }} title="单商品大单变体单独 PDF">
+        <Typography.Paragraph type="secondary">
+          以下变体的同颜色+同具体型号单商品订单每天超过 15 单，已从合并 PDF 移出，可分别单独下载打印。
+        </Typography.Paragraph>
+        <Table<FourPxSplitVariant> rowKey="variant_key" dataSource={splitVariants} pagination={false}
+          scroll={{ x: 800 }} columns={[
+            { title: '变体（颜色+具体型号）', dataIndex: 'variant' },
+            { title: '订单数', dataIndex: 'order_count', width: 100 },
+            { title: '面单数', dataIndex: 'label_count', width: 100 },
+            { title: '订单号', dataIndex: 'order_numbers', render: (values: string[]) => values.join('、') },
+            { title: '操作', width: 160, render: (_, record) => (
+              <Button type="primary" loading={downloadingVariant === record.variant_key} disabled={downloading}
+                onClick={() => void download(record.variant_key)}>
+                单独下载 PDF
+              </Button>
+            ) },
           ]} />
       </Card>}
     </>}

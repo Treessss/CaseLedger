@@ -66,6 +66,7 @@ def start_fourpx_categories_job():
     payload = request.get_json(silent=True) or {}
     job_id = category_pdf_job_service.start(
         payload.get("shop_id"), payload.get("date"), payload.get("start_time", "07:00"),
+        variant_key=payload.get("variant_key"),
     )
     return ok({"job_id": job_id}, message="已开始生成面单 PDF")
 
