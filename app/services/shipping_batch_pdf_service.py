@@ -319,7 +319,9 @@ def _predeclared_category_plan(shop_id, raw_day, raw_start_time="07:00"):
             start, end, day,
         )
     except FourPxError as exc:
-        raise ValidationError(str(exc)) from exc
+        detail = getattr(exc, "details", None)
+        message = f"{exc}：{detail}" if detail else str(exc)
+        raise ValidationError(message) from exc
     refs = set()
     for entry in raw_rows:
         info = entry.get("consignment_info") if isinstance(entry, dict) else None

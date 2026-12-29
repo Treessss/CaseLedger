@@ -48,9 +48,10 @@ def _fetch_predeclared_window(client, start, end):
             int(start.timestamp() * 1000), int(end.timestamp() * 1000)
         ))
     except FourPxError:
-        # Busy days can fail on a 30–60 minute slice even when 15-minute
-        # slices work; keep splitting until the smallest safe slice.
-        if end - start <= timedelta(minutes=15):
+        # Busy days can fail even on a 15-minute slice (2026-12-29
+        # 16:45–17:00 Beijing had ~500 records and the 4PX call timed out).
+        # Keep splitting to 5-minute slices; each such slice returned promptly.
+        if end - start <= timedelta(minutes=5):
             raise
         middle = start + (end - start) / 2
         return (_fetch_predeclared_window(client, start, middle)
