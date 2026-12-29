@@ -58,7 +58,8 @@ def download_public_label_job(job_id, token):
     if content is None:
         raise ValidationError("面单下载链接无效或已过期")
     data, filename = content
-    return send_file(BytesIO(data), mimetype="application/pdf", as_attachment=True, download_name=filename)
+    mimetype = "application/zip" if filename.lower().endswith(".zip") else "application/pdf"
+    return send_file(BytesIO(data), mimetype=mimetype, as_attachment=True, download_name=filename)
 
 
 @bp.route("/shipping/4px/categories/jobs", methods=["POST"])
@@ -67,6 +68,7 @@ def start_fourpx_categories_job():
     job_id = category_pdf_job_service.start(
         payload.get("shop_id"), payload.get("date"), payload.get("start_time", "07:00"),
         variant_key=payload.get("variant_key"),
+        bundle_all=bool(payload.get("download_all")),
     )
     return ok({"job_id": job_id}, message="已开始生成面单 PDF")
 
@@ -85,7 +87,8 @@ def download_fourpx_categories_job(job_id):
     if content is None:
         raise ValidationError("面单还没有生成完成，请稍后重试")
     data, filename = content
-    return send_file(BytesIO(data), mimetype="application/pdf", as_attachment=True, download_name=filename)
+    mimetype = "application/zip" if filename.lower().endswith(".zip") else "application/pdf"
+    return send_file(BytesIO(data), mimetype=mimetype, as_attachment=True, download_name=filename)
 
 
 @bp.route("/shipping/4px/categories/pdf", methods=["GET"])

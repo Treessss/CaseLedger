@@ -26,6 +26,7 @@ const LabelDownload: React.FC = () => {
   const [totalLabels, setTotalLabels] = useState(0);
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [downloadingAll, setDownloadingAll] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [jobPhase, setJobPhase] = useState('');
   const [jobProgress, setJobProgress] = useState(0);
@@ -55,9 +56,10 @@ const LabelDownload: React.FC = () => {
     } finally { setLoading(false); }
   };
 
-  const download = async (variantKey?: string) => {
+  const download = async (variantKey?: string, all = false) => {
     if (!shopId || !date || downloading) return;
     setDownloading(true);
+    setDownloadingAll(all);
     setDownloadingVariant(variantKey || null);
     setJobPhase('正在创建生成任务');
     setJobProgress(0);
@@ -66,7 +68,7 @@ const LabelDownload: React.FC = () => {
     setJobWarnings([]);
     message.loading({ key: 'category-pdf', content: '已开始生成面单 PDF，请查看下方进度…', duration: 0 });
     try {
-      const started = await startFourPxProductCategoriesJob(shopId, date, startTime, variantKey);
+      const started = await startFourPxProductCategoriesJob(shopId, date, startTime, variantKey, all);
       const jobId = started.data.job_id;
       // Poll until the background generator finishes. This keeps the HTTP
       // request small and gives the operator a real progress percentage.
@@ -87,9 +89,11 @@ const LabelDownload: React.FC = () => {
           link.href = job.download_url || `/api/shipping/4px/categories/jobs/${jobId}/pdf`;
           const variantLabel = splitVariants.find((item) => item.variant_key === variantKey)?.variant;
           const safeVariant = (variantLabel || variantKey || '').replace(/[\\/:*?"<>|]+/g, '-');
-          link.download = variantKey && safeVariant
-            ? `4px-labels-${date}-${safeVariant}.pdf`
-            : `4px-labels-${date}-by-product.pdf`;
+          link.download = all
+            ? `4px-labels-${date}-all.zip`
+            : variantKey && safeVariant
+              ? `4px-labels-${date}-${safeVariant}.pdf`
+              : `4px-labels-${date}-by-product.pdf`;
           document.body.appendChild(link);
           link.click();
           link.remove();
@@ -97,7 +101,7 @@ const LabelDownload: React.FC = () => {
         }
       }
       message.destroy('category-pdf');
-      message.success(variantKey ? '已下载该变体的单独 PDF' : '已下载按产品分类的合并 PDF');
+      message.success(all ? '已下载全部面单 PDF 压缩包' : variantKey ? '已下载该变体的单独 PDF' : '已下载按产品分类的合并 PDF');
     } catch (error) {
       message.destroy('category-pdf');
       let detail = getErrorMessage(error, '下载分类面单失败，请核对日期');
@@ -106,7 +110,7 @@ const LabelDownload: React.FC = () => {
         try { detail = (JSON.parse(await body.text()) as { message?: string }).message || detail; } catch { /* use fallback */ }
       }
       message.error(detail, 8);
-    } finally { setDownloading(false); setDownloadingVariant(null); }
+    } finally { setDownloading(false); setDownloadingAll(false); setDownloadingVariant(null); }
   };
 
   return <PageContainer title="4PX 面单分类下载" subTitle="按预申报日期汇总，按产品分类合并成一个 PDF">
@@ -128,9 +132,13 @@ const LabelDownload: React.FC = () => {
           <Button loading={loading} disabled={!date || loading} onClick={() => void load()}>
             {loading ? `查询中 ${elapsed}s` : '查询产品分类'}
           </Button>
-          <Button type="primary" icon={<FilePdfOutlined />} loading={downloading}
+          <Button type="primary" icon={<FilePdfOutlined />} loading={downloading && !downloadingAll}
             disabled={!date || !categories.length || downloading} onClick={() => void download()}>
-            {downloading ? `生成 ${jobProgress}% · ${elapsed}s` : '下载合并 PDF'}
+            {downloading && !downloadingAll ? `生成 ${jobProgress}% · ${elapsed}s` : '下载合并 PDF'}
+          </Button>
+          <Button icon={<FilePdfOutlined />} loading={downloadingAll}
+            disabled={!date || !totalLabels || downloading} onClick={() => void download(undefined, true)}>
+            {downloadingAll ? `打包 ${jobProgress}% · ${elapsed}s` : '批量下载全部 PDF（ZIP）'}
           </Button>
           {!!totalLabels && <Typography.Text type="secondary">共 {totalLabels} 张面单</Typography.Text>}
         </Space>
@@ -147,7 +155,7 @@ const LabelDownload: React.FC = () => {
         <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
           读取所选北京时间日期的全部 4PX 预申报面单。一个订单有多个商品时取数量最多的产品；每张面单只归入一个分类。
           分类名优先使用系统中配置的中文产品名；同一产品会先插入一张名称页，再放该产品的面单。
-          订单数 ≤5 的产品合并为“其他”，排在最后，不再单独插入产品名称页。单商品订单中，同颜色+同具体型号的变体每天超过 15 单时，自动从合并 PDF 移出并单独生成 PDF；不超过 15 单的变体仍按原逻辑放在合并 PDF。CF 售后补发面单不参与。开始时间默认 07:00，可手动调整；查询截止当天 23:59，若为当天则截止当前时间。
+          订单数 ≤5 的产品合并为“其他”，排在最后，不再单独插入产品名称页。单商品订单中，同颜色+同具体型号的变体每天超过 15 单时，自动从合并 PDF 移出并单独生成 PDF；不超过 15 单的变体仍按原逻辑放在合并 PDF。单独 PDF 的第一张名称页会显示该变体的总订单数。点击“批量下载全部 PDF（ZIP）”可一次下载合并 PDF 和所有单独 PDF 压缩包。CF 售后补发面单不参与。开始时间默认 07:00，可手动调整；查询截止当天 23:59，若为当天则截止当前时间。
         </Typography.Paragraph>
       </Card>
       {!!categories.length && <Card style={{ marginTop: 16 }}>
@@ -161,7 +169,7 @@ const LabelDownload: React.FC = () => {
       </Card>}
       {!!splitVariants.length && <Card style={{ marginTop: 16 }} title="单商品大单变体单独 PDF">
         <Typography.Paragraph type="secondary">
-          以下变体的同颜色+同具体型号单商品订单每天超过 15 单，已从合并 PDF 移出，可分别单独下载打印。
+          以下变体的同颜色+同具体型号单商品订单每天超过 15 单，已从合并 PDF 移出，可分别单独下载打印；单独 PDF 名称页显示总订单数。
         </Typography.Paragraph>
         <Table<FourPxSplitVariant> rowKey="variant_key" dataSource={splitVariants} pagination={false}
           scroll={{ x: 800 }} columns={[

@@ -33,10 +33,12 @@ def _update(job_id, **changes):
             job.update(changes)
 
 
-def _run(app, job_id, shop_id, day, start_time, variant_key=None):
+def _run(app, job_id, shop_id, day, start_time, variant_key=None, bundle_all=False):
     with app.app_context():
         try:
-            from app.services.shipping_batch_pdf_service import build_categories_pdf
+            from app.services.shipping_batch_pdf_service import (
+                build_categories_bundle_zip, build_categories_pdf,
+            )
 
             def progress(phase, done, total):
                 percent = 5
@@ -44,7 +46,14 @@ def _run(app, job_id, shop_id, day, start_time, variant_key=None):
                     percent = min(95, 10 + int(done / total * 80))
                 _update(job_id, phase=phase, done=done, total=total, progress=percent)
 
-            content, filename = build_categories_pdf(shop_id, day, start_time=start_time, variant_key=variant_key, progress=progress)
+            if bundle_all:
+                content, filename = build_categories_bundle_zip(
+                    shop_id, day, start_time=start_time, progress=progress,
+                )
+            else:
+                content, filename = build_categories_pdf(
+                    shop_id, day, start_time=start_time, variant_key=variant_key, progress=progress,
+                )
             _update(job_id, status="done", phase="生成完成", progress=100,
                     content=content, filename=filename,
                     finished_at=datetime.utcnow().isoformat())
@@ -53,7 +62,7 @@ def _run(app, job_id, shop_id, day, start_time, variant_key=None):
                     finished_at=datetime.utcnow().isoformat())
 
 
-def start(shop_id, day, start_time="07:00", variant_key=None):
+def start(shop_id, day, start_time="07:00", variant_key=None, bundle_all=False):
     _cleanup()
     job_id = uuid.uuid4().hex
     app = current_app._get_current_object()
@@ -64,7 +73,7 @@ def start(shop_id, day, start_time="07:00", variant_key=None):
             "content": None, "created_ts": time.time(),
             "finished_at": None, "download_token": uuid.uuid4().hex,
         }
-    threading.Thread(target=_run, args=(app, job_id, shop_id, day, start_time, variant_key), daemon=True).start()
+    threading.Thread(target=_run, args=(app, job_id, shop_id, day, start_time, variant_key, bundle_all), daemon=True).start()
     return job_id
 
 

@@ -158,10 +158,12 @@ export interface FourPxCategoryJob {
 }
 
 export async function startFourPxProductCategoriesJob(
-  shopId: number, date: string, startTime = '07:00', variantKey?: string,
+  shopId: number, date: string, startTime = '07:00', variantKey?: string, downloadAll = false,
 ) {
   return request<{success: boolean; data: {job_id: string}}>('/api/shipping/4px/categories/jobs', {
-    method: 'POST', data: { shop_id: shopId, date, start_time: startTime, variant_key: variantKey },
+    method: 'POST', data: {
+      shop_id: shopId, date, start_time: startTime, variant_key: variantKey, download_all: downloadAll,
+    },
   });
 }
 

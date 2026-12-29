@@ -519,7 +519,7 @@ def list_predeclared_categories(raw_shop_id, raw_day, start_time="07:00"):
             "split_variants": split_variants}
 
 
-def _category_separator_page(title, page_size=None):
+def _category_separator_page(title, page_size=None, order_count=None):
     """One product-name page with the same physical size as the label pages."""
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.cidfonts import UnicodeCIDFont
@@ -538,10 +538,42 @@ def _category_separator_page(title, page_size=None):
     page.setFont("STSong-Light", title_size)
     page.drawCentredString(float(width) / 2, float(height) / 2 + title_size * 0.8, text)
     page.setFont("STSong-Light", max(7, title_size * 0.45))
-    page.drawCentredString(float(width) / 2, float(height) / 2 - title_size * 1.2, "4PX 面单分类")
+    subtitle = "4PX 面单分类"
+    if order_count is not None:
+        subtitle += f" · 共 {int(order_count)} 单"
+    page.drawCentredString(float(width) / 2, float(height) / 2 - title_size * 1.2, subtitle)
     page.showPage()
     page.save()
     return PdfReader(BytesIO(buffer.getvalue()), strict=False).pages[0]
+
+
+def _write_category_labels_pdf(ordered_groups, fetched, *, separator_counts=None):
+    """Write already-fetched label pages into one PDF, including name pages."""
+    writer = PdfWriter()
+    total_pages = 0
+    for category, items in ordered_groups:
+        first_pages = fetched.get(items[0]["tracking"]) if items else None
+        page_size = None
+        if first_pages:
+            box = first_pages[0].mediabox
+            page_size = (float(box.width), float(box.height))
+        writer.add_page(_category_separator_page(
+            category, page_size, order_count=(separator_counts or {}).get(category),
+        ))
+        total_pages += 1
+        for job in items:
+            label_pages = fetched.get(job["tracking"])
+            if not label_pages:
+                who = job.get("order_number") or job.get("ref") or job["tracking"]
+                raise ValidationError(f"订单 {who}（4PX {job['tracking']}）没有可用面单")
+            for page in label_pages:
+                writer.add_page(page)
+                total_pages += 1
+            if total_pages > MAX_BATCH_PAGES:
+                raise ValidationError("面单总页数超过 1000 页，请缩小日期范围")
+    output = BytesIO()
+    writer.write(output)
+    return output.getvalue()
 
 
 def build_categories_pdf(raw_shop_id, raw_day, *, start_time="07:00", variant_key=None, download_pdf=_download_pdf, progress=None):
@@ -572,9 +604,11 @@ def build_categories_pdf(raw_shop_id, raw_day, *, start_time="07:00", variant_ke
             raise ValidationError("该单独拆分变体不存在或已变化，请重新查询产品分类")
         ordered_groups = [(split_group["variant"], split_group["jobs"])]
         filename = f"4px-labels-{plan['date']}-{split_group['key']}.pdf"
+        separator_counts = {split_group["variant"]: split_group["order_count"]}
     else:
         ordered_groups = sorted(plan["groups"].items(), key=category_order)
         filename = f"4px-labels-{plan['date']}-by-product.pdf"
+        separator_counts = {}
     jobs = [job for _, items in ordered_groups for job in items]
     if not jobs:
         raise ValidationError("该日期没有可下载的 4PX 预申报面单" if not variant_key
@@ -591,31 +625,73 @@ def build_categories_pdf(raw_shop_id, raw_day, *, start_time="07:00", variant_ke
 
     if progress:
         progress("正在合并 PDF", len(jobs), len(jobs))
-    writer = PdfWriter()
-    total_pages = 0
-    for category, items in ordered_groups:
-        first_pages = fetched.get(items[0]["tracking"]) if items else None
-        page_size = None
-        if first_pages:
-            box = first_pages[0].mediabox
-            page_size = (float(box.width), float(box.height))
-        writer.add_page(_category_separator_page(category, page_size))
-        total_pages += 1
-        for job in items:
-            label_pages = fetched.get(job["tracking"])
-            if not label_pages:
-                who = job.get("order_number") or job.get("ref") or job["tracking"]
-                raise ValidationError(f"订单 {who}（4PX {job['tracking']}）没有可用面单")
-            for page in label_pages:
-                writer.add_page(page)
-                total_pages += 1
-            if total_pages > MAX_BATCH_PAGES:
-                raise ValidationError("面单总页数超过 1000 页，请缩小日期范围")
-    output = BytesIO()
-    writer.write(output)
+    content = _write_category_labels_pdf(ordered_groups, fetched, separator_counts=separator_counts)
     if progress:
         progress("生成完成", 1, 1)
-    return output.getvalue(), filename
+    return content, filename
+
+
+def build_categories_bundle_zip(raw_shop_id, raw_day, *, start_time="07:00", download_pdf=_download_pdf, progress=None):
+    """Build one ZIP containing the combined PDF and every split-variant PDF.
+
+    Labels are fetched once for the whole day; files inside the ZIP can still be
+    printed independently. Split variant name pages include their total orders.
+    """
+    if progress:
+        progress("正在读取 4PX 预申报", 0, 0)
+    plan = _get_cached_plan(int(raw_shop_id), raw_day, start_time)
+    shop = db.session.get(Shop, plan["shop_id"])
+    if shop is None:
+        raise ValidationError("店铺不存在")
+    try:
+        credentials = shop.get_fourpx_credentials()
+    except ShopCredentialError as exc:
+        raise ValidationError(str(exc)) from exc
+
+    combined = sorted(plan["groups"].items(), key=lambda item: (
+        item[0] == "其他", -len(item[1]), str(item[0]).casefold(),
+    ))
+    split_groups = plan.get("split_groups", [])
+    ordered_groups = [*combined, *((group["variant"], group["jobs"]) for group in split_groups)]
+    jobs = [job for _, items in ordered_groups for job in items]
+    if not jobs:
+        raise ValidationError("该日期没有可下载的 4PX 预申报面单")
+    if progress:
+        progress("正在获取 4PX 面单", 0, len(jobs))
+    try:
+        fetched = _fetch_predeclared_pages(
+            jobs, credentials, shop.fourpx_environment, download_pdf, progress=progress,
+        )
+    except (ApiError, FourPxError, PdfReadError, ValueError, TypeError) as exc:
+        raise ValidationError(f"4PX 面单下载失败：{exc}") from exc
+    if progress:
+        progress("正在打包 PDF", len(jobs), len(jobs))
+
+    files = []
+    if combined:
+        files.append((f"4px-labels-{plan['date']}-by-product.pdf",
+                      _write_category_labels_pdf(combined, fetched)))
+    used_names = {name for name, _ in files}
+    for group in split_groups:
+        variant = group["variant"] or "variant"
+        safe = re.sub(r"[^A-Za-z0-9_-]+", "-", variant).strip("-")[:80] or f"variant-{group['key'][:8]}"
+        name = f"{safe}.pdf"
+        suffix = 2
+        while name in used_names:
+            name = f"{safe}-{suffix}.pdf"
+            suffix += 1
+        used_names.add(name)
+        files.append((name, _write_category_labels_pdf(
+            [(variant, group["jobs"])], fetched,
+            separator_counts={variant: group["order_count"]},
+        )))
+    output = BytesIO()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in files:
+            archive.writestr(name, content)
+    if progress:
+        progress("生成完成", 1, 1)
+    return output.getvalue(), f"4px-labels-{plan['date']}-all.zip"
 
 
 def _fetch_predeclared_pages(jobs, credentials, environment, download_pdf, progress=None):
