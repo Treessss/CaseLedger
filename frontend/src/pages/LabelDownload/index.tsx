@@ -145,7 +145,7 @@ const LabelDownload: React.FC = () => {
         {(loading || downloading) && <div style={{ marginTop: 12 }}>
           <Alert showIcon type="info"
             message={loading
-              ? `正在查询 4PX 产品分类，已等待 ${elapsed} 秒（通常需要 30–60 秒）`
+              ? `正在查询 4PX 产品分类，已等待 ${elapsed} 秒（4PX 查询可能较慢，可能需要 1–3 分钟）`
               : `${jobPhase || '正在生成面单 PDF'} · 已等待 ${elapsed} 秒${jobTotal ? ` · 面单 ${jobDone}/${jobTotal}` : ''}`} />
           {downloading && <Progress percent={jobProgress} status="active" style={{ marginTop: 8 }} />}
           {!!jobWarnings.length && <Alert type="warning" showIcon style={{ marginTop: 8 }}

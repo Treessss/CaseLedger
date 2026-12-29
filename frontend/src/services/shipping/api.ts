@@ -140,7 +140,7 @@ export interface FourPxSplitVariant {
 export async function listFourPxProductCategories(shopId: number, date: string, startTime = '07:00') {
   return request<{success: boolean; data: {total_labels: number; categories: FourPxProductCategory[]; split_variants?: FourPxSplitVariant[]}}>(
     '/api/shipping/4px/categories', {
-      method: 'GET', params: { shop_id: shopId, date, start_time: startTime }, timeout: 120000,
+      method: 'GET', params: { shop_id: shopId, date, start_time: startTime }, timeout: 300000,
     },
   );
 }
