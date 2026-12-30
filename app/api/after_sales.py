@@ -71,8 +71,9 @@ def add_after_sale_cost(after_sale_id):
 def preview_after_sale_fourpx():
     # Explicit user queries must see newly declared CF labels; batch writeback
     # calls reuse the short-lived raw snapshot set by this query.
+    payload = request.get_json(silent=True) or {}
     return ok(after_sale_service.preview_fourpx(
-        request.get_json(silent=True) or {}, refresh=True,
+        payload, refresh=bool(payload.get("refresh")),
     ))
 
 

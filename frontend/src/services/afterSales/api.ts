@@ -89,9 +89,9 @@ export const createAfterSale = (data: unknown) =>
   request<{ success: boolean; data: AfterSale }>('/api/after-sales', { method: 'POST', data });
 export const addAfterSaleCost = (id: number, data: unknown) =>
   request<{ success: boolean; data: AfterSale }>(`/api/after-sales/${id}/costs`, { method: 'POST', data });
-export const previewAfterSaleFourPx = (shopId: number, date: string) =>
+export const previewAfterSaleFourPx = (shopId: number, date: string, refresh = false) =>
   request<{ success: boolean; data: { rows: CfFourPxRow[] } }>(
-    '/api/after-sales/4px/preview', { method: 'POST', data: { shop_id: shopId, date } },
+    '/api/after-sales/4px/preview', { method: 'POST', data: { shop_id: shopId, date, refresh } },
   );
 export const bindAfterSaleFourPx = (id: number, date: string, trackingNumber: string) =>
   request<{ success: boolean; data: AfterSale }>(`/api/after-sales/${id}/4px/bind`, {

@@ -129,11 +129,11 @@ const Shipping: React.FC = () => {
     }
   };
 
-  const loadAfterSalePreview = async () => {
+  const loadAfterSalePreview = async (refresh = false) => {
     if (!shopId || !afterSaleDate) return;
     setAfterSaleBusy(true);
     try {
-      const rows = (await previewAfterSaleFourPx(shopId, afterSaleDate)).data.rows;
+      const rows = (await previewAfterSaleFourPx(shopId, afterSaleDate, refresh)).data.rows;
       if (cfContextCurrent()) { setAfterSalePreview(rows); setSelectedCfKeys([]); }
     }
     catch (error) { setAfterSalePreview([]); setSelectedCfKeys([]); message.error(getErrorMessage(error, '查询售后 4PX 预申报失败')); }
@@ -383,7 +383,8 @@ const Shipping: React.FC = () => {
         <Space wrap><DatePicker disabled={afterSaleBusy || Boolean(cfBatch) || Boolean(cfPreview)} onChange={(_, dateString) => {
           setAfterSaleDate(typeof dateString === 'string' ? dateString : undefined); setAfterSalePreview([]); setSelectedCfKeys([]);
         }} />
-          <Button disabled={!afterSaleDate || Boolean(cfBatch) || Boolean(cfPreview)} loading={afterSaleBusy} onClick={loadAfterSalePreview}>查询 CF 预申报</Button></Space>
+          <Button disabled={!afterSaleDate || Boolean(cfBatch) || Boolean(cfPreview)} loading={afterSaleBusy} onClick={() => void loadAfterSalePreview()}>查询 CF 预申报</Button>
+          <Button icon={<ReloadOutlined />} disabled={!afterSaleDate || Boolean(cfBatch) || Boolean(cfPreview)} loading={afterSaleBusy} onClick={() => void loadAfterSalePreview(true)}>刷新 CF 预申报</Button></Space>
         <Space wrap style={{ marginBottom: 12 }}>
           <Typography.Text>已选 {selectedCfKeys.length} 条</Typography.Text>
           <Button disabled={afterSaleBusy || Boolean(cfBatch) || Boolean(cfPreview) || !afterSalePreview.some(canSelectCf)}
