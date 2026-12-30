@@ -2,6 +2,8 @@
 
 import json
 import re
+import threading
+from time import monotonic
 from collections import Counter, defaultdict
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
@@ -27,6 +29,12 @@ from app.utils.order_lines import is_tip_line
 from app.utils.security import apply_shop_scope, current_user
 
 KINDS = {"resend", "exchange", "missing"}
+# The carrier predeclared-list query is slow (often 20s); batch CF writes used
+# to repeat it for every row. Cache only the raw carrier rows for a short time;
+# local database state is always re-read and recomputed on every preview.
+_CF_FOURPX_CACHE = {}
+_CF_FOURPX_CACHE_LOCK = threading.Lock()
+_CF_FOURPX_CACHE_TTL = 600.0
 COST_TYPES = {"product", "shipping", "other"}
 
 
@@ -522,7 +530,7 @@ def add_cost(after_sale_id, payload):
     return serialize_record(record)
 
 
-def preview_fourpx(payload, *, client_factory=FourPxClient):
+def preview_fourpx(payload, *, client_factory=FourPxClient, refresh=False):
     shop_id = _shop_id(payload.get("shop_id"))
     try:
         day = date.fromisoformat(str(payload.get("date") or ""))
@@ -531,16 +539,30 @@ def preview_fourpx(payload, *, client_factory=FourPxClient):
     start = datetime.combine(day, time.min, ZoneInfo("Asia/Shanghai")).astimezone(ZoneInfo("UTC"))
     end = start + timedelta(days=1)
     shop = db.session.get(Shop, shop_id)
-    try:
-        app_key, app_secret = shop.get_fourpx_credentials()
-        from app.services.fourpx_preview_service import _fetch_predeclared
+    cache_key = (shop_id, day.isoformat())
+    cache_enabled = client_factory is FourPxClient
+    data = None
+    if cache_enabled and not refresh:
+        with _CF_FOURPX_CACHE_LOCK:
+            cached = _CF_FOURPX_CACHE.get(cache_key)
+        if cached and monotonic() - cached[0] <= _CF_FOURPX_CACHE_TTL:
+            data = cached[1]
+    if data is None:
+        try:
+            app_key, app_secret = shop.get_fourpx_credentials()
+            from app.services.fourpx_preview_service import _fetch_predeclared
 
-        data = _fetch_predeclared(
-            client_factory(app_key, app_secret, environment=shop.fourpx_environment),
-            start, end, day,
-        )
-    except (ShopCredentialError, FourPxError) as exc:
-        raise ValidationError(str(exc)) from exc
+            data = _fetch_predeclared(
+                client_factory(app_key, app_secret, environment=shop.fourpx_environment),
+                start, end, day,
+            )
+        except (ShopCredentialError, FourPxError) as exc:
+            raise ValidationError(str(exc)) from exc
+        if cache_enabled:
+            with _CF_FOURPX_CACHE_LOCK:
+                if len(_CF_FOURPX_CACHE) > 32:
+                    _CF_FOURPX_CACHE.clear()
+                _CF_FOURPX_CACHE[cache_key] = (monotonic(), data)
     if isinstance(data, str):
         try:
             data = json.loads(data)

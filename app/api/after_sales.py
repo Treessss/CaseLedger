@@ -69,7 +69,11 @@ def add_after_sale_cost(after_sale_id):
 
 @bp.route("/after-sales/4px/preview", methods=["POST"])
 def preview_after_sale_fourpx():
-    return ok(after_sale_service.preview_fourpx(request.get_json(silent=True) or {}))
+    # Explicit user queries must see newly declared CF labels; batch writeback
+    # calls reuse the short-lived raw snapshot set by this query.
+    return ok(after_sale_service.preview_fourpx(
+        request.get_json(silent=True) or {}, refresh=True,
+    ))
 
 
 @bp.route("/after-sales/<int:after_sale_id>/4px/bind", methods=["POST"])
