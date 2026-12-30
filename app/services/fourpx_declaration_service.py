@@ -453,11 +453,48 @@ def _refund_amounts(order_ids):
     return totals
 
 
-def _refund_covers_total(total, refunded):
+def _capture_amounts(order_ids):
+    """成功收款金额（折算到订单币种），用于区分部分退款与全额退款。
+
+    ``Order.total_price`` may already be the current amount after a partial
+    refund. Comparing that residual to the refund amount then wrongly labels a
+    partial refund as a full refund. Capture gross is the stable baseline.
+    """
+    if not order_ids:
+        return {}
+    rows = db.session.query(
+        Payment.order_id, Payment.amount, Payment.currency,
+        Payment.amount_in_order_currency, Order.currency,
+    ).join(Order, Order.id == Payment.order_id).filter(
+        Payment.order_id.in_(order_ids),
+        Payment.payment_method != "shopify_refund",
+        Payment.status == "success",
+        Payment.amount > 0,
+    ).all()
+    totals = {}
+    for order_id, amount, currency, order_amount, order_currency in rows:
+        if order_amount is not None:
+            value = Decimal(str(order_amount))
+        elif currency == order_currency:
+            value = Decimal(str(amount or 0))
+        else:
+            continue
+        if value > 0:
+            totals[order_id] = totals.get(order_id, Decimal("0")) + value
+    return totals
+
+
+def _refund_covers_total(total, refunded, captured=None):
     if refunded <= 0:
         return False
     total = Decimal(str(total or 0))
-    return total <= 0 or refunded >= total
+    captured = Decimal(str(captured or 0))
+    if total <= 0:
+        return True
+    # The order total can be the post-refund balance. The original captured
+    # gross (when higher) is the correct amount against which to compare refunds.
+    gross = max(total, captured)
+    return refunded >= gross
 
 
 def _setting_row(shop_id):
@@ -527,15 +564,20 @@ def _run_auto_writeback(shop_id, results):
 
 def _is_fully_refunded(order):
     totals = _refund_amounts([order.id])
-    return _refund_covers_total(order.total_price, totals.get(order.id, Decimal("0")))
+    captures = _capture_amounts([order.id])
+    return _refund_covers_total(order.total_price, totals.get(order.id, Decimal("0")),
+                                captures.get(order.id, Decimal("0")))
 
 
 def _candidate_orders(shop_id, search=""):
     """待出库、已付款、未取消、无包裹、且没有全额退款的订单。"""
     orders = _candidate_query(shop_id, search).all()
-    totals = _refund_amounts([order.id for order in orders])
+    ids = [order.id for order in orders]
+    totals = _refund_amounts(ids)
+    captures = _capture_amounts(ids)
     return [order for order in orders
-            if not _refund_covers_total(order.total_price, totals.get(order.id, Decimal("0")))]
+            if not _refund_covers_total(order.total_price, totals.get(order.id, Decimal("0")),
+                                        captures.get(order.id, Decimal("0")))]
 
 
 def _candidate_query(shop_id, search=""):
@@ -552,7 +594,7 @@ def _candidate_query(shop_id, search=""):
     return query.order_by(Order.order_date.asc(), Order.id.asc())
 
 
-def _build_row(order, *, refunds=None, smart_rejections=None):
+def _build_row(order, *, refunds=None, captures=None, smart_rejections=None):
     lines = _items(order)
     quantity = _quantity(lines)
     address = order.shipping_address or {}
@@ -565,7 +607,8 @@ def _build_row(order, *, refunds=None, smart_rejections=None):
     else:
         smart_blocked = country == "CA" and _smart_rejected(order.shop_id, country, postal)
     if refunds is not None:
-        refunded = _refund_covers_total(order.total_price, refunds.get(order.id, Decimal("0")))
+        refunded = _refund_covers_total(order.total_price, refunds.get(order.id, Decimal("0")),
+                                        (captures or {}).get(order.id, Decimal("0")))
     else:
         refunded = _is_fully_refunded(order)
     product_key, reason = select_product(country, quantity, special_pair, postal, stand_set, smart_blocked)
@@ -615,9 +658,12 @@ def _unique_declare_rules(profile):
 def _build_rows(orders, shop_id):
     """Build check rows with one bulk refund and smart-postal lookup per request."""
     orders = list(orders)
-    refunds = _refund_amounts([order.id for order in orders])
+    ids = [order.id for order in orders]
+    refunds = _refund_amounts(ids)
+    captures = _capture_amounts(ids)
     smart_rejections = _smart_rejection_keys(shop_id)
-    return [_build_row(order, refunds=refunds, smart_rejections=smart_rejections) for order in orders]
+    return [_build_row(order, refunds=refunds, captures=captures,
+                       smart_rejections=smart_rejections) for order in orders]
 
 
 def _rules(shop_id):
