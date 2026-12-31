@@ -47,11 +47,19 @@ def _variant_has_stand_or_chain(variant_title):
     text = (variant_title or "").casefold()
     return any(marker in text for marker in STAND_CHAIN_MARKERS)
 
-# 预报重按件数估算（克）。加拿大智选按业务口径 1 件 0.12kg、2 件 0.18kg，
-# 其他产品只是预估值，4PX 到仓会实测（可用 ds.xms.order.weight 更新）。
+# 预报重按件数估算（克）。2026-12-30 对近 30 天 4PX 已出账计费重做了统计：
+# CASEEASE 1件均值约90g、2件约170g；ERANOIR 1件约170g、2件约310g。
+# 未配置或没有历史实测数据的店铺继续使用旧的保守默认值。
 WEIGHT_ONE_ITEM = 120
 WEIGHT_TWO_ITEMS = 180
 WEIGHT_EXTRA_ITEM = 120
+DEFAULT_WEIGHT_PROFILE = {
+    "one_item": WEIGHT_ONE_ITEM, "two_items": WEIGHT_TWO_ITEMS, "extra_item": WEIGHT_EXTRA_ITEM,
+}
+WEIGHT_PROFILES = {
+    "CASEEASE": {"one_item": 90, "two_items": 170, "extra_item": 80},
+    "ERANOIR": {"one_item": 170, "two_items": 310, "extra_item": 140},
+}
 
 # 目前只对这几条业务规则覆盖的国家出建议；其他国家提示人工处理。
 SUPPORTED_COUNTRIES = {"US", "GB", "AU", "NZ", "CA", "NL"}
@@ -302,14 +310,29 @@ def select_product(country, quantity, special_pair, postal, stand_set=False, sma
     return None, "没有匹配的发货规则"
 
 
-def estimate_weight(quantity):
+def shop_weight_profile(shop_id):
+    """Return the declared-weight profile for a shop (cached per request)."""
+    if shop_id is None:
+        return DEFAULT_WEIGHT_PROFILE
+    cache = getattr(g, "_weight_profile_cache", None)
+    if cache is None:
+        cache = {}
+        g._weight_profile_cache = cache
+    if shop_id not in cache:
+        name = db.session.query(Shop.name).filter(Shop.id == shop_id).scalar() or ""
+        cache[shop_id] = WEIGHT_PROFILES.get(name.strip().upper(), DEFAULT_WEIGHT_PROFILE)
+    return cache[shop_id]
+
+
+def estimate_weight(quantity, shop_id=None):
     if quantity <= 0:
         return 0
+    profile = shop_weight_profile(shop_id)
     if quantity == 1:
-        return WEIGHT_ONE_ITEM
+        return profile["one_item"]
     if quantity == 2:
-        return WEIGHT_TWO_ITEMS
-    return WEIGHT_TWO_ITEMS + WEIGHT_EXTRA_ITEM * (quantity - 2)
+        return profile["two_items"]
+    return profile["two_items"] + profile["extra_item"] * (quantity - 2)
 
 
 def declaration_category(title, shop_id):
@@ -615,7 +638,7 @@ def _build_row(order, *, refunds=None, captures=None, smart_rejections=None):
     blockers = _blockers(order, country, quantity, refunded=refunded)
     if blockers:
         product_key = None
-    weight = estimate_weight(quantity)
+    weight = estimate_weight(quantity, order.shop_id)
     declare_rows = declare_lines(lines, country, order.shop_id)
     value = declared_total(declare_rows)
     is_ready = product_key is not None and not blockers
@@ -668,9 +691,10 @@ def _build_rows(orders, shop_id):
 
 def _rules(shop_id):
     profile = shop_declare_profile(shop_id)
+    weights = shop_weight_profile(shop_id)
     return {
         "products": {key: {"code": product["code"], "name": product["name"]} for key, product in PRODUCTS.items()},
-        "weight": {"one_item": WEIGHT_ONE_ITEM, "two_items": WEIGHT_TWO_ITEMS, "extra_item": WEIGHT_EXTRA_ITEM},
+        "weight": {"one_item": weights["one_item"], "two_items": weights["two_items"], "extra_item": weights["extra_item"]},
         "declare": {
             "currency": DECLARE_CURRENCY,
             "note": profile["note"],
