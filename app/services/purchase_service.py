@@ -15,7 +15,7 @@ from app.utils.errors import ForbiddenError, NotFoundError, ValidationError
 from app.utils.order_lines import is_tip_line
 from app.utils.security import apply_shop_scope, can_access_shop, is_admin
 
-MAX_SELECTED_ORDERS = 1000
+MAX_SELECTED_ORDERS = 100000  # safety cap; normal selection may exceed 1000
 MAX_PER_PAGE = 100
 UNKNOWN_COLOR = "未标注颜色"
 PURCHASABLE_FINANCIAL_STATUSES = ("paid", "partially_paid", "partially_refunded")

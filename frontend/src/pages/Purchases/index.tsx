@@ -103,12 +103,6 @@ const Purchases: React.FC = () => {
   const [visibleAfterSales, setVisibleAfterSales] = useState<AfterSalePurchaseCandidate[]>([]);
   const [purchaseView, setPurchaseView] = useState<'needs_purchase' | 'unprocured' | 'replenish' | 'purchased' | 'purchasing' | 'stocked' | 'after_sale'>('needs_purchase');
   const [categoryCounts, setCategoryCounts] = useState({ needs_purchase: 0, unprocured: 0, replenish: 0, purchased: 0, purchasing: 0, stocked: 0, after_sale: 0 });
-  const [selectionLimit, setSelectionLimit] = useState(1000);
-  const selectAllCount = purchaseView === 'after_sale'
-    ? selectedOrderIds.length + eligibleAfterSaleIds.length
-    : purchaseView === 'needs_purchase'
-      ? eligibleOrderIds.length + eligibleAfterSaleIds.length
-      : eligibleOrderIds.length + selectedAfterSaleIds.length;
   const [name, setName] = useState('');
   const [creating, setCreating] = useState(false);
   const [detail, setDetail] = useState<PurchaseListDetail | null>(null);
@@ -394,10 +388,6 @@ const Purchases: React.FC = () => {
 
   const generate = async () => {
     if (!shopId || selectedOrderIds.length + selectedAfterSaleIds.length === 0) return;
-    if (selectedOrderIds.length + selectedAfterSaleIds.length > selectionLimit) {
-      message.warning(`单份清单最多选择 ${selectionLimit} 笔订单或售后单`);
-      return;
-    }
     setCreating(true);
     try {
       const response = await createPurchaseList({
@@ -865,7 +855,7 @@ const Purchases: React.FC = () => {
                         <Button
                           type="primary"
                           icon={<ShoppingCartOutlined />}
-                          disabled={!selectedOrderIds.length && !selectedAfterSaleIds.length || selectedOrderIds.length + selectedAfterSaleIds.length > selectionLimit}
+                          disabled={!selectedOrderIds.length && !selectedAfterSaleIds.length}
                           loading={creating}
                           onClick={generate}
                         >
@@ -879,7 +869,7 @@ const Purchases: React.FC = () => {
                           清空选择
                         </Button>
                         <Button
-                          disabled={!eligibleOrderIds.length && !eligibleAfterSaleIds.length || selectAllCount > selectionLimit}
+                          disabled={!eligibleOrderIds.length && !eligibleAfterSaleIds.length}
                           onClick={() => {
                             if (purchaseView !== 'after_sale') setSelectedOrderIds(eligibleOrderIds);
                             if (purchaseView === 'after_sale' || purchaseView === 'needs_purchase') setSelectedAfterSaleIds(eligibleAfterSaleIds);
@@ -888,11 +878,6 @@ const Purchases: React.FC = () => {
                           全选待采购（{eligibleOrderIds.length + eligibleAfterSaleIds.length}）
                         </Button>
                       </Space>
-                      {eligibleOrderIds.length + eligibleAfterSaleIds.length > selectionLimit && (
-                        <Typography.Text type="secondary">
-                          单份清单最多 {selectionLimit} 笔，请分批生成。
-                        </Typography.Text>
-                      )}
                     </Card>
                     {purchaseView === 'after_sale' ? <ProTable<AfterSalePurchaseCandidate>
                       rowKey="id" actionRef={candidatesActionRef} params={{ view: purchaseView }}
@@ -934,7 +919,6 @@ const Purchases: React.FC = () => {
                         setEligibleAfterSaleIds(response.data.all_after_sale_ids);
                         setVisibleAfterSales(response.data.after_sales || []);
                         setCategoryCounts(response.data.category_counts);
-                        setSelectionLimit(response.data.selection_limit);
                         return {
                           data: response.data.orders,
                           total: response.data.pagination.total,
